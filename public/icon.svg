@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bl-icon-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#bl-icon-bg)" />
+  <g transform="translate(56 56) scale(11.1111)">
+    <path d="M7 23.5C9.5 13.5 26.5 13.5 29 23.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" />
+    <path d="M6.5 23.5H29.5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.92" />
+    <path d="M12 18.5V23.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+    <path d="M18 16V23.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+    <path d="M24 18.5V23.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+    <circle cx="9.5" cy="27.2" r="1.7" fill="#FFFFFF" />
+    <circle cx="26.5" cy="27.2" r="1.7" fill="#FFFFFF" />
+  </g>
+</svg>

@@ -1,0 +1,143 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Published HTTPS URL of BudgetLedger (keeps live FX, AI & OTP working)'
+        required: false
+        default: 'https://ais-pre-rz3okaoeobwdz3cftst5u5-386590883684.asia-east1.run.app'
+      build_type:
+        description: 'Output package: apk (direct install) or aab (Google Play Store)'
+        required: false
+        type: choice
+        options:
+          - apk
+          - aab
+        default: apk
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Apply optional custom server URL
+        if: ${{ inputs.server_url != '' }}
+        env:
+          SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            const raw = process.env.SERVER_URL.trim();
+            if (!/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?(\/.*)?$/.test(raw)) {
+              throw new Error("server_url must be a valid https:// URL");
+            }
+            const host = new URL(raw).hostname;
+            cfg.server = cfg.server || {};
+            cfg.server.url = raw;
+            const nav = new Set(cfg.server.allowNavigation || []);
+            nav.add(host);
+            cfg.server.allowNavigation = Array.from(nav);
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Add Capacitor Android project
+        run: |
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Copy BudgetLedger launcher icon
+        run: |
+          python3 - <<'PY' || true
+          import subprocess
+          from pathlib import Path
+          src = Path("public/pwa-512x512.png")
+          src_mask = Path("public/pwa-maskable-512x512.png")
+          res = Path("android/app/src/main/res")
+          if not src.exists() or not res.exists():
+              raise SystemExit(0)
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call(["python3", "-m", "pip", "install", "-q", "pillow"])
+              from PIL import Image
+          img = Image.open(src).convert("RGBA")
+          fg = Image.open(src_mask if src_mask.exists() else src).convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, px in sizes.items():
+              target_dir = res / folder
+              target_dir.mkdir(parents=True, exist_ok=True)
+              img.resize((px, px), Image.LANCZOS).save(target_dir / "ic_launcher.png")
+              img.resize((px, px), Image.LANCZOS).save(target_dir / "ic_launcher_round.png")
+              fg.resize((px, px), Image.LANCZOS).save(target_dir / "ic_launcher_foreground.png")
+          PY
+
+      - name: Compile debug APK
+        if: ${{ inputs.build_type != 'aab' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Compile release AAB (Google Play)
+        if: ${{ inputs.build_type == 'aab' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon
+
+      - name: Upload APK artifact
+        if: ${{ inputs.build_type != 'aab' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: BudgetLedger-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload AAB artifact (Google Play)
+        if: ${{ inputs.build_type == 'aab' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: BudgetLedger-release-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30

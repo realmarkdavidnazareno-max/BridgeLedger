@@ -1,0 +1,754 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, preferences, and budget caps for BridgeLedger.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "avatarPreset": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "lockEnabled": {
+          "type": "boolean"
+        },
+        "pinHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "pinSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "biometricEnabled": {
+          "type": "boolean"
+        },
+        "biometricCredentialId": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light", "emerald", "ocean", "sunset", "paper"]
+        },
+        "activeMonth": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "targetRemittanceRate": {
+          "type": "number"
+        },
+        "ntdMonthlyBudget": {
+          "type": "number"
+        },
+        "phpMonthlyBudget": {
+          "type": "number"
+        },
+        "monthlyRemittanceTargetNtd": {
+          "type": "number"
+        },
+        "openingPhpVaultBalance": {
+          "type": "number"
+        },
+        "openingNtdBalance": {
+          "type": "number"
+        },
+        "assistantName": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "assistantAutoSpeak": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "displayName",
+        "theme",
+        "activeMonth",
+        "targetRemittanceRate",
+        "ntdMonthlyBudget",
+        "phpMonthlyBudget",
+        "monthlyRemittanceTargetNtd",
+        "openingPhpVaultBalance",
+        "openingNtdBalance",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Single dual-currency income, expense, or remittance ledger record owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NTD", "PHP"]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["expense", "income", "remittance"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "convertedPhpAmount": {
+          "type": "number"
+        },
+        "lockedRate": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "amount",
+        "currency",
+        "type",
+        "category",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Bill reminder or financial task owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NTD", "PHP"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "recurring": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "dueDate",
+        "currency",
+        "category",
+        "priority",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "Savings goal target in PH (PHP) or TW (NTD) owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "region": {
+          "type": "string",
+          "enum": ["PH", "TW"]
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NTD", "PHP"]
+        },
+        "targetAmount": {
+          "type": "number"
+        },
+        "currentAmount": {
+          "type": "number"
+        },
+        "targetDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "institution": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "region",
+        "currency",
+        "targetAmount",
+        "currentAmount",
+        "targetDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GoalDeposit": {
+      "title": "GoalDeposit",
+      "description": "Dated deposit entry stored under a user's savings goal subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "date",
+        "amount",
+        "createdAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Personal reflection journal entry owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["great", "good", "calm", "stressed", "grateful"]
+        },
+        "gratitude": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "date", "title", "content", "mood", "createdAt", "updatedAt"]
+    },
+    "PersonalTodo": {
+      "title": "PersonalTodo",
+      "description": "Personal checklist to-do item owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "done", "priority", "createdAt", "updatedAt"]
+    },
+    "PlannerItem": {
+      "title": "PlannerItem",
+      "description": "Weekly or monthly planner item owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "startTime": {
+          "type": "string",
+          "maxLength": 5
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["plan", "habit", "goal", "note"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "date", "title", "done", "kind", "createdAt", "updatedAt"]
+    },
+    "SocialProfile": {
+      "title": "SocialProfile",
+      "description": "Public social identity (no email, phone, or financial balances) for community discovery, following, and messaging.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "maxLength": 30, "pattern": "^[a-z0-9._\\-]*$" },
+        "bio": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "coverPhotoUrl": { "type": "string", "maxLength": 350000 },
+        "boardStyle": { "type": "string", "enum": ["banner", "transparent"] },
+        "avatarPreset": { "type": "string", "maxLength": 30 },
+        "locationTag": { "type": "string", "enum": ["", "PH", "TW", "TW-PH"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "username", "createdAt", "updatedAt"]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Directed follow edge stored under following and followers subcollections.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "targetUserId", "createdAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Community feed post supporting text, compressed photo, uploaded/linked video, audio, dispatch tags, and @mentions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 120000 },
+        "authorPreset": { "type": "string", "maxLength": 30 },
+        "caption": { "type": "string", "maxLength": 1500 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "mediaUrl": { "type": "string", "maxLength": 350000 },
+        "mediaUrls": { "type": "array", "description": "Optional ordered list of up to 9 validated image URLs for multi-photo collage posts." },
+        "collageLayout": { "type": "string", "enum": ["auto", "grid", "split", "spotlight", "mosaic", "strip"], "description": "Visual layout preset for multi-photo collage posts." },
+        "audioUrl": { "type": "string", "maxLength": 512 },
+        "audioTitle": { "type": "string", "maxLength": 100 },
+        "dispatchTag": { "type": "string", "enum": ["", "life", "tip", "milestone", "food", "music"] },
+        "postKind": { "type": "string", "enum": ["post", "daylife", "reel"] },
+        "expiresAtMs": { "type": "number" },
+        "mentionedUids": { "type": "array" },
+        "wallOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wallOwnerName": { "type": "string", "maxLength": 80 },
+        "spreadFromId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spreadFromAuthorName": { "type": "string", "maxLength": 80 },
+        "spreadFromAuthorUsername": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorName", "authorUsername", "caption", "mediaType", "mediaUrl", "createdAt", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Single like record keyed by liker UID under a social post.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment document stored under a social post subcollection with @mentions and reply context.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 120000 },
+        "authorPreset": { "type": "string", "maxLength": 30 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "mentionedUids": { "type": "array" },
+        "replyToName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorName", "authorUsername", "text", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Two-party direct messaging thread between two verified users.",
+      "type": "object",
+      "properties": {
+        "participantA": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantB": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantAName": { "type": "string", "maxLength": 80 },
+        "participantBName": { "type": "string", "maxLength": 80 },
+        "participantAPhoto": { "type": "string", "maxLength": 120000 },
+        "participantBPhoto": { "type": "string", "maxLength": 120000 },
+        "participantAPreset": { "type": "string", "maxLength": 30 },
+        "participantBPreset": { "type": "string", "maxLength": 30 },
+        "nicknameA": { "type": "string", "maxLength": 80 },
+        "nicknameB": { "type": "string", "maxLength": 80 },
+        "chatTheme": { "type": "string", "enum": ["default", "ocean", "sunset", "emerald", "lavender", "midnight"] },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageText": { "type": "string", "maxLength": 240 },
+        "pinnedMessageMediaType": { "type": "string", "enum": ["none", "image", "video", "file", "sticker"] },
+        "pinnedMessageSenderId": { "type": "string", "maxLength": 128 },
+        "ghostedByA": { "type": "boolean" },
+        "ghostedByB": { "type": "boolean" },
+        "lastMessage": { "type": "string", "maxLength": 240 },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantA", "participantB", "participantAName", "participantBName", "lastMessage", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Direct message (text, photo, video, file attachment, or sticker) inside a participant-only conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "maxLength": 1500 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video", "file", "sticker"] },
+        "mediaUrl": { "type": "string", "maxLength": 350000 },
+        "fileName": { "type": "string", "maxLength": 140 },
+        "fileSize": { "type": "number" },
+        "isEdited": { "type": "boolean" },
+        "editedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "text", "mediaType", "mediaUrl", "createdAt"]
+    },
+    "SocialReport": {
+      "title": "SocialReport",
+      "description": "Write-only abuse or inappropriate content report submitted by a verified member.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["post", "user"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "enum": ["harassment", "spam", "inappropriate", "impersonation", "other"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "createdAt"]
+    },
+    "GroupForum": {
+      "title": "GroupForum",
+      "description": "Multi-member community discussion room (Group Forum) with bounded membership, shared themes, and pinned messages.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "memberIds": { "type": "array" },
+        "chatTheme": { "type": "string", "enum": ["default", "ocean", "sunset", "emerald", "lavender", "midnight"] },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageText": { "type": "string", "maxLength": 240 },
+        "pinnedMessageMediaType": { "type": "string", "enum": ["none", "image", "video", "file", "sticker"] },
+        "pinnedMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessage": { "type": "string", "maxLength": 240 },
+        "lastSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSenderName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "memberIds", "lastMessage", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "GroupForumMessage": {
+      "title": "GroupForumMessage",
+      "description": "Real-time message (text, photo, video, file attachment, or sticker) sent inside a Group Forum.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderPhotoUrl": { "type": "string", "maxLength": 120000 },
+        "senderPreset": { "type": "string", "maxLength": 30 },
+        "text": { "type": "string", "maxLength": 1500 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video", "file", "sticker"] },
+        "mediaUrl": { "type": "string", "maxLength": 350000 },
+        "fileName": { "type": "string", "maxLength": 140 },
+        "fileSize": { "type": "number" },
+        "isEdited": { "type": "boolean" },
+        "editedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "senderName", "text", "mediaType", "mediaUrl", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user account settings, opening balances (default 0 on signup), and budget caps."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "Transaction" },
+      "description": "Private income, expense, and remittance transactions scoped to the authenticated owner."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "TaskItem" },
+      "description": "Private bills and reminders scoped to the authenticated owner."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "SavingsGoal" },
+      "description": "Private PH/TW savings goals scoped to the authenticated owner."
+    },
+    "/users/{userId}/goals/{goalId}/deposits/{depositId}": {
+      "schema": { "$ref": "GoalDeposit" },
+      "description": "Chronological deposit history entries stored in a bounded subcollection under each goal."
+    },
+    "/users/{userId}/journal/{entryId}": {
+      "schema": { "$ref": "JournalEntry" },
+      "description": "Private reflection journal entries scoped to the authenticated owner."
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": { "$ref": "PersonalTodo" },
+      "description": "Private personal to-do checklist items scoped to the authenticated owner."
+    },
+    "/users/{userId}/planner/{planId}": {
+      "schema": { "$ref": "PlannerItem" },
+      "description": "Private weekly and monthly planner items scoped to the authenticated owner."
+    },
+    "/socialProfiles/{userId}": {
+      "schema": { "$ref": "SocialProfile" },
+      "description": "Public social identity readable by signed-in users without exposing private PII or finances."
+    },
+    "/socialProfiles/{userId}/following/{targetUserId}": {
+      "schema": { "$ref": "FollowEdge" },
+      "description": "Users that userId follows."
+    },
+    "/socialProfiles/{userId}/followers/{followerUserId}": {
+      "schema": { "$ref": "FollowEdge" },
+      "description": "Users following userId."
+    },
+    "/socialPosts/{postId}": {
+      "schema": { "$ref": "SocialPost" },
+      "description": "Community posts with text, images, or videos."
+    },
+    "/socialPosts/{postId}/likes/{likerUid}": {
+      "schema": { "$ref": "PostLike" },
+      "description": "Likes subcollection keyed by liker UID."
+    },
+    "/socialPosts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "PostComment" },
+      "description": "Comments subcollection on a post."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "Conversation" },
+      "description": "Participant-only 1:1 direct message conversation metadata."
+    },
+    "/conversations/{convId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Participant-only real-time direct messages."
+    },
+    "/socialReports/{reportId}": {
+      "schema": { "$ref": "SocialReport" },
+      "description": "Write-only abuse and safety reports."
+    },
+    "/groupForums/{forumId}": {
+      "schema": { "$ref": "GroupForum" },
+      "description": "Member-scoped Group Forum chat rooms with bounded participant arrays."
+    },
+    "/groupForums/{forumId}/messages/{messageId}": {
+      "schema": { "$ref": "GroupForumMessage" },
+      "description": "Member-only real-time messages inside a Group Forum."
+    }
+  }
+}

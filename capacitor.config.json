@@ -1,0 +1,23 @@
+{
+  "appId": "app.budgetledger.finance",
+  "appName": "BudgetLedger",
+  "webDir": "dist",
+  "backgroundColor": "#0b1120",
+  "server": {
+    "url": "https://ais-pre-rz3okaoeobwdz3cftst5u5-386590883684.asia-east1.run.app",
+    "cleartext": false,
+    "androidScheme": "https",
+    "allowNavigation": [
+      "ais-pre-rz3okaoeobwdz3cftst5u5-386590883684.asia-east1.run.app",
+      "*.firebaseapp.com",
+      "*.googleapis.com",
+      "accounts.google.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0b1120",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

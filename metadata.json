@@ -1,0 +1,8 @@
+{
+  "name": "BridgeLedger — Taiwan NTD & Philippines PHP Budget",
+  "description": "Dual-currency personal finance dashboard separating Taiwan daily living (NTD) and Philippines savings vault (PHP) with live exchange rates, AI quick-logging, bill reminders, savings goals, and bank yield calculators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

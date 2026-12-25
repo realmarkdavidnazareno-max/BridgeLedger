@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BudgetLedger — Feature Tour Video</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080d17;
+        --surface: #111827;
+        --surface-2: #172033;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --amber: #f59e0b;
+        --amber-soft: rgba(245, 158, 11, 0.15);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+        background: radial-gradient(circle at top right, rgba(245, 158, 11, 0.08), transparent 36%),
+          radial-gradient(circle at top left, rgba(14, 165, 233, 0.08), transparent 40%), var(--bg);
+        color: var(--text);
+        padding: 24px 16px 48px;
+      }
+      .container {
+        max-width: 1080px;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 20px;
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: #fbbf24;
+        margin-bottom: 6px;
+      }
+      .eyebrow::before {
+        content: '';
+        width: 20px;
+        height: 1px;
+        background: var(--amber);
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(22px, 3vw, 30px);
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        margin: 6px 0 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 12px;
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        transition: transform 0.12s ease, background 0.15s ease;
+      }
+      .btn:active {
+        transform: scale(0.97);
+      }
+      .btn-primary {
+        background: var(--amber);
+        color: #0b1120;
+        border-color: transparent;
+      }
+      .btn-primary:hover {
+        background: #fbbf24;
+      }
+      .btn-secondary {
+        background: var(--surface);
+        color: var(--text);
+      }
+      .btn-secondary:hover {
+        background: var(--surface-2);
+      }
+      .player-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 12px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+      video {
+        width: 100%;
+        display: block;
+        border-radius: 12px;
+        background: #000;
+        aspect-ratio: 16 / 10;
+      }
+      .chapters-wrap {
+        margin-top: 22px;
+      }
+      .chapters-title {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin: 0 0 12px;
+      }
+      .chapters {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 10px;
+      }
+      .chapter {
+        text-align: left;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+        color: var(--text);
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .chapter:hover,
+      .chapter.active {
+        border-color: var(--amber);
+        background: var(--amber-soft);
+      }
+      .chapter-time {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: #fbbf24;
+        margin-bottom: 3px;
+      }
+      .chapter-label {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .note {
+        margin-top: 20px;
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <header>
+        <div>
+          <div class="eyebrow">BudgetLedger · Feature Tour</div>
+          <h1>Watch every feature in action</h1>
+          <p class="sub">
+            Recorded live at 1280×800 · Taiwan NTD &amp; Philippines PHP · 5.7 MB WebM
+          </p>
+        </div>
+        <div class="actions">
+          <a
+            class="btn btn-primary"
+            href="/videos/budgetledger-feature-tour.webm"
+            download="budgetledger-feature-tour.webm"
+          >
+            Download Video (.webm)
+          </a>
+          <a class="btn btn-secondary" href="/">Open App</a>
+        </div>
+      </header>
+
+      <div class="player-card">
+        <video
+          id="tour-video"
+          controls
+          playsinline
+          preload="metadata"
+          src="/videos/budgetledger-feature-tour.webm"
+        >
+          Your browser does not support embedded WebM video. Use the Download button above.
+        </video>
+      </div>
+
+      <section class="chapters-wrap">
+        <h2 class="chapters-title">Jump to Feature</h2>
+        <div class="chapters" id="chapters"></div>
+      </section>
+
+      <p class="note">
+        Temporary preview page. Whenever you are done watching or downloading, ask me to remove it
+        so the demo video is not kept in your live app.
+      </p>
+    </div>
+
+    <script>
+      const items = [
+        { time: 16, stamp: '0:16', label: 'Overview & Live NTD/PHP FX' },
+        { time: 30, stamp: '0:30', label: 'Expense & Income Ledger' },
+        { time: 33, stamp: '0:33', label: 'Remittances & FX Alerts' },
+        { time: 35, stamp: '0:35', label: 'Bills & Tasks' },
+        { time: 39, stamp: '0:39', label: 'Savings Goals & 3D Jar' },
+        { time: 46, stamp: '0:46', label: 'Journal & Planner' },
+        { time: 50, stamp: '0:50', label: 'Community & Board' },
+        { time: 53, stamp: '0:53', label: 'Bank Interest Calculator' },
+        { time: 57, stamp: '0:57', label: 'Devey AI Assistant' },
+      ];
+      const video = document.getElementById('tour-video');
+      const host = document.getElementById('chapters');
+      const buttons = items.map((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chapter';
+        btn.innerHTML =
+          '<div class="chapter-time">' +
+          item.stamp +
+          '</div><div class="chapter-label">' +
+          item.label +
+          '</div>';
+        btn.addEventListener('click', () => {
+          video.currentTime = item.time;
+          video.play().catch(() => {});
+        });
+        host.appendChild(btn);
+        return { btn, time: item.time };
+      });
+      video.addEventListener('timeupdate', () => {
+        const t = video.currentTime;
+        let current = -1;
+        for (let i = 0; i < buttons.length; i++) {
+          if (t >= buttons[i].time) current = i;
+        }
+        buttons.forEach((b, i) => b.btn.classList.toggle('active', i === current));
+      });
+    </script>
+  </body>
+</html>
