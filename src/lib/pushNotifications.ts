@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import { auth } from './firebase';
+import { getFirebaseBearerToken } from './laptopClient';
 import type { SocialMediaType } from '../types';
 import {
   isValidPushSubscriptionPayload,
@@ -89,34 +90,23 @@ function serializeSubscription(sub: PushSubscription | null): PushSubscriptionPa
   return isValidPushSubscriptionPayload(raw) ? raw : null;
 }
 
-async function fetchWithFirebaseToken(
-  user: User,
+async function fetchWithSession(
   url: string,
   init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }
 ): Promise<Response> {
-  let token = await user.getIdToken(false);
-  let resp = await fetch(url, {
+  const token = await getFirebaseBearerToken();
+  return fetch(url, {
     ...init,
+    credentials: 'include',
     headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.headers ?? {}),
-      Authorization: `Bearer ${token}`,
     },
   });
-  if (resp.status === 401) {
-    token = await user.getIdToken(true);
-    resp = await fetch(url, {
-      ...init,
-      headers: {
-        ...(init.headers ?? {}),
-        Authorization: `Bearer ${token}`,
-      },
-    });
-  }
-  return resp;
 }
 
 export async function syncCirclePushSubscription(
-  user: User,
+  _user: User,
   corridorEnabled: boolean
 ): Promise<{
   ok: boolean;
@@ -142,7 +132,7 @@ export async function syncCirclePushSubscription(
     if (!corridorEnabled && existingSub) {
       const payload = serializeSubscription(existingSub);
       if (payload) {
-        await fetchWithFirebaseToken(user, '/api/push/unsubscribe', {
+        await fetchWithSession('/api/push/unsubscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ endpoint: payload.endpoint }),
@@ -169,7 +159,6 @@ export async function syncCirclePushSubscription(
           applicationServerKey,
         });
       } catch (err) {
-        // Retry once if an older VAPID subscription exists in browser storage
         if (err instanceof DOMException && err.name === 'InvalidStateError') {
           const stale = await reg.pushManager.getSubscription();
           if (stale) await stale.unsubscribe().catch(() => false);
@@ -192,7 +181,7 @@ export async function syncCirclePushSubscription(
   }
 
   try {
-    const resp = await fetchWithFirebaseToken(user, '/api/push/subscribe', {
+    const resp = await fetchWithSession('/api/push/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -226,7 +215,7 @@ export async function sendBackgroundPushTest(user: User): Promise<{
   const serialized = serializeSubscription(sub);
 
   try {
-    const resp = await fetchWithFirebaseToken(user, '/api/push/test', {
+    const resp = await fetchWithSession('/api/push/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(serialized ? { subscription: serialized } : {}),
@@ -258,7 +247,7 @@ export async function unsubscribeCurrentDevicePush(user: User | null): Promise<v
     const sub = reg?.pushManager ? await reg.pushManager.getSubscription().catch(() => null) : null;
     const serialized = serializeSubscription(sub);
     if (!serialized) return;
-    await fetchWithFirebaseToken(user, '/api/push/unsubscribe', {
+    await fetchWithSession('/api/push/unsubscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint: serialized.endpoint }),
@@ -287,7 +276,7 @@ export async function notifyCircleMessagePush(input: {
   if (targets.length === 0) return;
 
   try {
-    await fetchWithFirebaseToken(currentUser, '/api/push/notify-circle-message', {
+    await fetchWithSession('/api/push/notify-circle-message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -303,6 +292,6 @@ export async function notifyCircleMessagePush(input: {
       }),
     });
   } catch {
-    // Non-blocking: Firestore message delivery succeeds independently of push dispatch
+    // Non-blocking
   }
 }

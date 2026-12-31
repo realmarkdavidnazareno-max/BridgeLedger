@@ -43,3 +43,58 @@ export function createMediaCoordinator(): MediaCoordinator {
 }
 
 export const mediaCoordinator = createMediaCoordinator();
+
+let audioUnlocked = false;
+let unlockListenerAttached = false;
+const unlockSubscribers = new Set<() => void>();
+
+function markAudioUnlocked() {
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', markAudioUnlocked, true);
+    window.removeEventListener('touchstart', markAudioUnlocked, true);
+    window.removeEventListener('keydown', markAudioUnlocked, true);
+  }
+  const callbacks = Array.from(unlockSubscribers);
+  unlockSubscribers.clear();
+  for (const cb of callbacks) {
+    try {
+      cb();
+    } catch {
+      // Ignore stale subscriber errors
+    }
+  }
+}
+
+function ensureUnlockListeners() {
+  if (audioUnlocked || unlockListenerAttached || typeof window === 'undefined') return;
+  unlockListenerAttached = true;
+  window.addEventListener('pointerdown', markAudioUnlocked, true);
+  window.addEventListener('touchstart', markAudioUnlocked, true);
+  window.addEventListener('keydown', markAudioUnlocked, true);
+}
+
+/**
+ * Returns whether the user has performed a gesture that typically unlocks
+ * unmuted HTMLMediaElement autoplay in modern browsers.
+ */
+export function isAudioUnlocked(): boolean {
+  return audioUnlocked;
+}
+
+/**
+ * Invokes the callback once after the first user interaction (pointerdown,
+ * touchstart, or keydown), or immediately if already unlocked.
+ */
+export function subscribeAudioUnlock(callback: () => void): () => void {
+  if (audioUnlocked) {
+    return () => {};
+  }
+  ensureUnlockListeners();
+  unlockSubscribers.add(callback);
+  return () => {
+    unlockSubscribers.delete(callback);
+  };
+}
+

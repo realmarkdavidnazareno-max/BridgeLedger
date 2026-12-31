@@ -24,12 +24,18 @@ import {
 } from '../utils/favoriteBranch';
 import { formatRelativeUpdateTime } from '../utils/journal';
 
+import { BankLogoBadge } from './Logos';
+import type { ChannelComparisonRow } from '../utils/remittance';
+
 interface FavoriteBranchCardProps {
   branch: FavoriteBranchState;
   liveRate: number;
   sendNtd: number;
   onOpenEditor: () => void;
-  onQuickLog?: () => void;
+  onQuickLog?: (selectedChannel?: ChannelComparisonRow) => void;
+  channels?: ChannelComparisonRow[];
+  selectedChannelId?: string;
+  onSelectChannel?: (channelId: string) => void;
   compact?: boolean;
 }
 
@@ -39,98 +45,155 @@ export const FavoriteBranchCard: React.FC<FavoriteBranchCardProps> = ({
   sendNtd,
   onOpenEditor,
   onQuickLog,
+  channels,
+  selectedChannelId,
+  onSelectChannel,
   compact = false,
 }) => {
   const status = useMemo(
     () => evaluateBranchRateStatus(branch, liveRate),
     [branch, liveRate]
   );
-  const payout = useMemo(
+  const selectedChannel = useMemo(() => {
+    if (!channels || channels.length === 0 || !selectedChannelId) return undefined;
+    return channels.find((c) => c.id === selectedChannelId);
+  }, [channels, selectedChannelId]);
+
+  const isFavoriteSelected = !selectedChannel || selectedChannel.isFavoriteBranch;
+
+  const branchPayout = useMemo(
     () => computeBranchPayout(sendNtd, status.effectiveRate, branch.feeNtd),
     [sendNtd, status.effectiveRate, branch.feeNtd]
   );
-  const updatedLabel = branch.updatedAt ? formatRelativeUpdateTime(branch.updatedAt) : null;
+
+  const effectiveRate = isFavoriteSelected ? status.effectiveRate : selectedChannel.effectiveRate;
+  const feeNtd = isFavoriteSelected ? branch.feeNtd : selectedChannel.feeNtd;
+  const netPhp = isFavoriteSelected ? branchPayout.netPhp : selectedChannel.netPhp;
+  const diffPerNtd = isFavoriteSelected
+    ? status.diffPerNtd
+    : Number((effectiveRate - liveRate).toFixed(4));
+  const spreadPct = isFavoriteSelected ? status.spreadPct : selectedChannel.spreadPct;
+  const updatedLabel =
+    isFavoriteSelected && branch.updatedAt ? formatRelativeUpdateTime(branch.updatedAt) : null;
 
   const statusDotClass =
-    status.mode === 'actual' || status.mode === 'estimated'
+    !isFavoriteSelected || status.mode === 'actual' || status.mode === 'estimated'
       ? 'bg-emerald-500'
       : 'bg-amber-500';
   const statusTextClass =
-    status.mode === 'actual' || status.mode === 'estimated'
+    !isFavoriteSelected || status.mode === 'actual' || status.mode === 'estimated'
       ? 'text-emerald-600 dark:text-emerald-400'
       : 'text-amber-600 dark:text-amber-400';
-  const statusLabel =
-    status.mode === 'actual'
-      ? 'Actual branch rate'
+  const statusLabel = !isFavoriteSelected
+    ? `Est. · ${selectedChannel.eta}`
+    : status.mode === 'actual'
+      ? 'Actual rate'
       : status.mode === 'stale'
-        ? 'Saved rate (>24h old)'
-        : 'Auto-tracking live FX';
+        ? '>24h old'
+        : 'Live FX';
+
+  const displayName = isFavoriteSelected ? branch.name : selectedChannel.name;
+  const activeValue = selectedChannel?.id ?? 'favorite-branch';
 
   return (
     <div
-      className={`rounded-xl border border-sky-500/30 bg-gradient-to-r from-sky-500/8 via-transparent to-rose-500/6 dark:from-sky-500/12 dark:to-rose-500/10 ${
-        compact ? 'p-3.5' : 'p-4'
-      } flex flex-col sm:flex-row sm:items-center justify-between gap-3.5`}
+      className={`rounded-xl border border-sky-500/25 bg-gradient-to-r from-sky-500/7 via-transparent to-rose-500/5 dark:from-sky-500/12 dark:to-rose-500/9 ${
+        compact ? 'p-2.5 sm:p-3' : 'p-3 sm:p-3.5'
+      } flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}
     >
-      <div className="flex items-center gap-3 min-w-0">
-        <span className="w-11 h-11 rounded-full overflow-hidden bg-white ring-2 ring-sky-500/25 dark:ring-white/20 shadow-xs shrink-0">
-          <img
-            src={FAVORITE_BRANCH_LOGO}
-            alt={branch.name}
-            className="w-full h-full object-cover select-none"
-            draggable={false}
-          />
-        </span>
+      <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+        <div className="shrink-0 mt-0.5 sm:mt-0">
+          {isFavoriteSelected ? (
+            <span className="block w-8 h-8 rounded-full overflow-hidden bg-white ring-1.5 ring-sky-500/25 dark:ring-white/20 shadow-xs">
+              <img
+                src={FAVORITE_BRANCH_LOGO}
+                alt={branch.name}
+                className="w-full h-full object-cover select-none"
+                draggable={false}
+              />
+            </span>
+          ) : (
+            <BankLogoBadge
+              name={selectedChannel.logoName}
+              size="sm"
+              customImgSrc={selectedChannel.customImgSrc}
+            />
+          )}
+        </div>
 
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {branch.name}
-            </h3>
-            <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${statusTextClass}`}>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {channels && channels.length > 1 && onSelectChannel ? (
+              <select
+                aria-label="Choose remittance app"
+                value={activeValue}
+                onChange={(e) => onSelectChannel(e.target.value)}
+                className="max-w-full sm:max-w-[220px] truncate rounded-lg border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-slate-900/80 px-2 py-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
+              >
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {displayName}
+              </h3>
+            )}
+            <span
+              className={`inline-flex items-center gap-1 text-[10.5px] font-medium whitespace-nowrap ${statusTextClass}`}
+            >
               <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
               {statusLabel}
             </span>
           </div>
 
-          <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <span className="text-base font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-none">
+          <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-sm font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-tight">
               1 NTD ={' '}
-              <span className={status.mode === 'actual' ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'}>
-                {status.effectiveRate.toFixed(4)} PHP
+              <span
+                className={
+                  isFavoriteSelected && status.mode === 'actual'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-sky-600 dark:text-sky-400'
+                }
+              >
+                {effectiveRate.toFixed(4)} PHP
               </span>
             </span>
-            <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
-              {status.diffPerNtd >= 0 ? '+' : ''}
-              {status.diffPerNtd.toFixed(4)} vs live ({status.spreadPct > 0 ? `-${status.spreadPct.toFixed(2)}%` : `+${Math.abs(status.spreadPct).toFixed(2)}%`})
+            <span className="text-[10.5px] font-mono-num text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {diffPerNtd >= 0 ? '+' : ''}
+              {diffPerNtd.toFixed(4)} ({spreadPct > 0 ? `-${spreadPct.toFixed(2)}%` : `+${Math.abs(spreadPct).toFixed(2)}%`})
             </span>
           </div>
 
-          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
             {formatCurrency(sendNtd, 'NTD')} →{' '}
             <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-              {formatCurrency(payout.netPhp, 'PHP')}
+              {formatCurrency(netPhp, 'PHP')}
             </span>
-            {' · '}Fee {branch.feeNtd === 0 ? 'Free' : `NT$${branch.feeNtd}`}
-            {updatedLabel ? ` · Updated ${updatedLabel}` : ' · Updates automatically every 60s'}
+            {' · '}
+            {feeNtd === 0 ? 'Free' : `Fee NT$${feeNtd}`}
+            {updatedLabel ? ` · ${updatedLabel}` : ''}
           </p>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0 sm:self-center">
+      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
         <button
           type="button"
           onClick={onOpenEditor}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 active:scale-[0.98] text-white text-xs font-medium transition-all whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 active:scale-[0.98] text-white text-[11px] font-medium transition-all whitespace-nowrap cursor-pointer"
         >
-          <Pencil className="w-3.5 h-3.5" />
-          {status.hasActualRate ? 'Update Rate' : 'Calibrate'}
+          <Pencil className="w-3 h-3" />
+          {status.hasActualRate ? 'Update' : 'Calibrate'}
         </button>
         {onQuickLog && (
           <button
             type="button"
-            onClick={onQuickLog}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bl-card-inset text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+            onClick={() => onQuickLog(selectedChannel)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bl-card-inset text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer"
           >
             Log
           </button>

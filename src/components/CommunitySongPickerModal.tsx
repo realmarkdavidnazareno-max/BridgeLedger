@@ -11,7 +11,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
 import { isSafeAudioUrl, isSafeHttpsUrl, SOCIAL_LIMITS } from '../utils/social';
 import {
   filterSongCatalog,
@@ -19,6 +18,8 @@ import {
   getSongCategoryLabel,
   isSafeSongArtworkUrl,
   mergeCatalogSongs,
+  QUICK_ENGLISH_SEARCHES,
+  QUICK_OPM_SEARCHES,
   SONG_CATEGORIES,
   type SongCatalogItem,
 } from '../utils/songLibrary';
@@ -27,7 +28,7 @@ interface CommunitySongPickerModalProps {
   open: boolean;
   selectedAudioUrl: string;
   onSelectSong: (song: { audioUrl: string; audioTitle: string }) => void;
-  onPickLocalFile: () => void;
+  onPickLocalFile?: () => void;
   onClose: () => void;
   onToast: (message: string) => void;
 }
@@ -66,10 +67,14 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [searchingOnline, setSearchingOnline] = useState(false);
+  const [lastOnlineQuery, setLastOnlineQuery] = useState('');
+  const [onlineOffset, setOnlineOffset] = useState(0);
+  const [onlineHasMore, setOnlineHasMore] = useState(false);
   const [category, setCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [linkInput, setLinkInput] = useState('');
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   // Single active audio preview inside the modal
   const previewAudioRef = useRef<HTMLAudioElement>(null);
@@ -152,36 +157,76 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
     });
   };
 
-  const handleSearchOnline = async () => {
-    const q = searchQuery.trim();
-    if (!q || searchingOnline) return;
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      onToast('Sign in with Google to search more songs online.');
-      return;
-    }
+  const runOnlineSearch = async (rawQuery: string, regionOverride?: string, offset = 0, silent = false) => {
+    const q = rawQuery.trim();
+    if (q.length < 2) return;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setSearchingOnline(true);
+
+    const activeRegion =
+      regionOverride ??
+      (category === 'opm' ? 'ph' : category === 'english' ? 'us' : 'all');
+
     try {
-      const idToken = await currentUser.getIdToken();
-      const res = await fetch(`/api/social/songs/search?q=${encodeURIComponent(q)}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (!res.ok) throw new Error('Search unavailable right now.');
-      const data = (await res.json()) as { songs?: SongCatalogItem[] };
+      const res = await fetch(
+        `/api/social/songs/search?q=${encodeURIComponent(q)}&region=${encodeURIComponent(activeRegion)}&offset=${offset}`,
+        { credentials: 'include', signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      if (!res.ok) {
+        if (!silent) onToast('Online song search is temporarily unavailable.');
+        return;
+      }
+      const data = (await res.json()) as { songs?: SongCatalogItem[]; hasMore?: boolean };
       const hits = Array.isArray(data.songs) ? data.songs : [];
+      setLastOnlineQuery(`${activeRegion}::${q.toLowerCase()}`);
+      setOnlineOffset(offset + hits.length);
+      setOnlineHasMore(Boolean(data.hasMore) && offset + hits.length < 200);
       if (hits.length === 0) {
-        onToast(`No extra songs found for "${q}".`);
+        if (!silent) onToast(`No more online songs found for "${q}".`);
       } else {
         setOnlineResults((prev) => mergeCatalogSongs(hits, prev));
-        setCategory('all');
-        onToast(`Added ${hits.length} online results for "${q}".`);
+        if (!silent) onToast(`Loaded ${hits.length} songs for "${q}".`);
       }
-    } catch {
-      onToast('Could not search online songs right now.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (!silent) onToast('Could not search online songs right now.');
     } finally {
-      setSearchingOnline(false);
+      if (searchAbortRef.current === controller) {
+        setSearchingOnline(false);
+      }
     }
   };
+
+  const handleSearchOnline = async (queryOverride?: string, regionOverride?: string) => {
+    const q = (queryOverride ?? searchQuery).trim();
+    if (queryOverride !== undefined) {
+      setSearchQuery(queryOverride);
+    }
+    await runOnlineSearch(q, regionOverride, 0, false);
+  };
+
+  // Auto-search millions of online English & OPM songs as the user types (debounced)
+  useEffect(() => {
+    if (!open || tab !== 'library') return;
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const activeRegion = category === 'opm' ? 'ph' : category === 'english' ? 'us' : 'all';
+    if (lastOnlineQuery === `${activeRegion}::${q.toLowerCase()}`) return;
+    const timer = window.setTimeout(() => {
+      void runOnlineSearch(q, activeRegion, 0, true);
+    }, 420);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab, searchQuery, category]);
+
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleApplyDirectLink = (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,8 +291,8 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {catalog.length > 0
-                  ? `${mergedCatalog.length.toLocaleString()} ready-to-use songs`
-                  : 'Browse music or upload your own'}
+                  ? `${mergedCatalog.length.toLocaleString()} ready · live search millions of English & OPM songs`
+                  : 'Search millions of English & OPM songs online'}
               </p>
             </div>
           </div>
@@ -310,7 +355,7 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
                         void handleSearchOnline();
                       }
                     }}
-                    placeholder="Search title, artist, OPM, Mandopop, Lo-Fi…"
+                    placeholder="Search millions of English & OPM songs, artists…"
                     aria-label="Search songs"
                     className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
                   />
@@ -363,6 +408,33 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
                   );
                 })}
               </div>
+
+              {/* Quick OPM & English Artist Picks */}
+              {(category === 'opm' || category === 'english' || (category === 'all' && !searchQuery.trim())) && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0 pr-0.5">
+                    {category === 'opm' ? 'OPM:' : category === 'english' ? 'English:' : 'Trending:'}
+                  </span>
+                  {(category === 'opm'
+                    ? QUICK_OPM_SEARCHES
+                    : category === 'english'
+                      ? QUICK_ENGLISH_SEARCHES
+                      : [...QUICK_OPM_SEARCHES.slice(0, 4), ...QUICK_ENGLISH_SEARCHES.slice(0, 4)]
+                  ).map((artist) => (
+                    <button
+                      key={artist}
+                      type="button"
+                      onClick={() => {
+                        const targetRegion = QUICK_OPM_SEARCHES.includes(artist) ? 'ph' : 'us';
+                        void handleSearchOnline(artist, targetRegion);
+                      }}
+                      className="px-2.5 py-0.5 rounded-md text-[10.5px] font-medium bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+                    >
+                      {artist}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Song List */}
@@ -510,15 +582,35 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
                     );
                   })}
 
-                  {filteredSongs.length > visibleCount && (
-                    <div className="pt-2 pb-1 text-center">
-                      <button
-                        type="button"
-                        onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                        className="px-4 py-2 rounded-xl bl-card-inset text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-violet-600 dark:hover:text-violet-300 cursor-pointer"
-                      >
-                        Show more ({(filteredSongs.length - visibleCount).toLocaleString()} left)
-                      </button>
+                  {(filteredSongs.length > visibleCount || (onlineHasMore && searchQuery.trim().length >= 2)) && (
+                    <div className="pt-2 pb-1 flex flex-wrap items-center justify-center gap-2">
+                      {filteredSongs.length > visibleCount && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                          className="px-4 py-2 rounded-xl bl-card-inset text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-violet-600 dark:hover:text-violet-300 cursor-pointer"
+                        >
+                          Show more ({(filteredSongs.length - visibleCount).toLocaleString()} left)
+                        </button>
+                      )}
+                      {onlineHasMore && searchQuery.trim().length >= 2 && (
+                        <button
+                          type="button"
+                          disabled={searchingOnline}
+                          onClick={() =>
+                            void runOnlineSearch(
+                              searchQuery,
+                              category === 'opm' ? 'ph' : category === 'english' ? 'us' : 'all',
+                              onlineOffset,
+                              false
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-500/15 text-violet-700 dark:text-violet-300 text-xs font-semibold hover:bg-violet-500/25 cursor-pointer disabled:opacity-50"
+                        >
+                          {searchingOnline ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                          <span>Fetch more online</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </>
@@ -527,7 +619,7 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
 
             <div className="px-4 sm:px-5 py-2.5 border-t border-slate-200/70 dark:border-white/10 text-[10px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
               <span className="truncate">
-                30-sec previews ready to attach · or upload full songs (up to 50 MB)
+                Live catalog searches millions of English & OPM songs (30s previews)
               </span>
               <span className="font-mono-num shrink-0">
                 {filteredSongs.length.toLocaleString()} shown
@@ -536,24 +628,26 @@ export const CommunitySongPickerModal: React.FC<CommunitySongPickerModalProps> =
           </>
         ) : (
           <div className="p-5 space-y-4 overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onPickLocalFile();
-              }}
-              className="w-full flex flex-col items-center justify-center gap-2 p-6 rounded-2xl border-2 border-dashed border-violet-400/45 bg-violet-500/5 hover:bg-violet-500/10 transition-colors cursor-pointer"
-            >
-              <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white flex items-center justify-center shadow-sm">
-                <Upload className="w-5 h-5" />
-              </span>
-              <span className="text-sm font-bold text-slate-900 dark:text-white">
-                Upload song from your device
-              </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                MP3, M4A, WAV, OGG, AAC, or FLAC · up to 50 MB
-              </span>
-            </button>
+            {onPickLocalFile && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onPickLocalFile();
+                }}
+                className="w-full flex flex-col items-center justify-center gap-2 p-6 rounded-2xl border-2 border-dashed border-violet-400/45 bg-violet-500/5 hover:bg-violet-500/10 transition-colors cursor-pointer"
+              >
+                <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white flex items-center justify-center shadow-sm">
+                  <Upload className="w-5 h-5" />
+                </span>
+                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                  Upload song from your device
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  MP3, M4A, WAV, OGG, AAC, or FLAC · up to 50 MB
+                </span>
+              </button>
+            )}
 
             <form onSubmit={handleApplyDirectLink} className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-white/10">
               <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">

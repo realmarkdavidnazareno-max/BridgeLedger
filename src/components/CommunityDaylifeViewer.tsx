@@ -14,7 +14,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { SocialPost, SocialProfile } from '../types';
+import type { SocialPost, SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import { spreadSocialPost, subscribePostLikes, togglePostLike } from '../lib/socialStore';
 import {
   buildVideoRetrySrc,
@@ -30,12 +30,14 @@ import {
 } from '../utils/social';
 import { mediaCoordinator } from '../utils/mediaCoordinator';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CommunityDaylifeViewerProps {
   open: boolean;
   items: SocialPost[];
   initialPostId: string | null;
   myProfile: SocialProfile;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   onClose: () => void;
   onOpenProfile?: (targetUid: string, fallback?: SocialProfile) => void;
   onToast: (message: string) => void;
@@ -46,6 +48,7 @@ export const CommunityDaylifeViewer: React.FC<CommunityDaylifeViewerProps> = ({
   items,
   initialPostId,
   myProfile,
+  verifiedBadges,
   onClose,
   onOpenProfile,
   onToast,
@@ -357,8 +360,7 @@ export const CommunityDaylifeViewer: React.FC<CommunityDaylifeViewerProps> = ({
             <img
               src={safeMedia}
               alt={activeItem.caption || `Daylife by ${activeItem.authorName}`}
-              className="absolute inset-0 w-full h-full object-contain daylife-ken-burns motion-reduce:animate-none pointer-events-none"
-              style={{ animationPlayState: playing ? 'running' : 'paused' }}
+              className="absolute inset-0 w-full h-full object-contain pointer-events-none"
             />
             {safeAudio && (
               <audio
@@ -559,6 +561,9 @@ export const CommunityDaylifeViewer: React.FC<CommunityDaylifeViewerProps> = ({
                   <span className="text-xs font-bold text-white truncate">
                     {activeItem.authorName}
                   </span>
+                  {verifiedBadges?.has(activeItem.ownerId) && (
+                    <VerifiedBadge badge={verifiedBadges.get(activeItem.ownerId)} size="xs" />
+                  )}
                   <span className="text-[10px] font-semibold text-amber-300 shrink-0">
                     · Daylife{authorSlides.length > 1 && authorSlideIdx >= 0 ? ` ${authorSlideIdx + 1}/${authorSlides.length}` : ''}
                   </span>

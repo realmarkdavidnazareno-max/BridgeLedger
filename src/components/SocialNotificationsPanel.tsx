@@ -12,16 +12,19 @@ import {
   Repeat2,
   UserPlus,
 } from 'lucide-react';
+import type { VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import type { NotificationPermissionState } from '../utils/alerts';
 import type { SocialNotificationItem } from '../utils/socialNotifications';
 import { formatRelativeSocialTime } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 type NotifFilter = 'all' | 'unread' | 'mentions' | 'activity' | 'requests';
 
 interface SocialNotificationsPanelProps {
   items: SocialNotificationItem[];
   unreadCount: number;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   followBusyUid: string | null;
   notifPermission?: NotificationPermissionState;
   onRequestNotifications?: () => void;
@@ -44,6 +47,7 @@ const KIND_ICON_MAP = {
 export const SocialNotificationsPanel: React.FC<SocialNotificationsPanelProps> = ({
   items,
   unreadCount,
+  verifiedBadges,
   followBusyUid,
   notifPermission,
   onRequestNotifications,
@@ -197,8 +201,11 @@ export const SocialNotificationsPanel: React.FC<SocialNotificationsPanelProps> =
                       className="w-full text-left cursor-pointer"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                          {item.title}
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug flex flex-wrap items-center gap-1">
+                          <span>{item.title}</span>
+                          {verifiedBadges?.has(item.actorUid) && (
+                            <VerifiedBadge badge={verifiedBadges.get(item.actorUid)} size="xs" />
+                          )}
                         </p>
                         <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] text-slate-400">
                           {item.unread && (

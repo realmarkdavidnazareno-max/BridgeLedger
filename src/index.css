@@ -449,6 +449,80 @@
     animation: blBannerEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  @keyframes blCoupleFloat {
+    0%, 100% {
+      transform: translate3d(0, 0, 0) rotate(0deg);
+    }
+    50% {
+      transform: translate3d(0, -4px, 0) rotate(1.5deg);
+    }
+  }
+
+  @keyframes blCouplePoke {
+    0%, 100% {
+      transform: scale(1) rotate(0deg);
+    }
+    20% {
+      transform: scale(1.08) rotate(-5deg);
+    }
+    40% {
+      transform: scale(1.05) rotate(5deg);
+    }
+    65% {
+      transform: scale(1.07) rotate(-3deg);
+    }
+  }
+
+  @keyframes blStickerBurst {
+    0% {
+      opacity: 0;
+      transform: scale(0.35) translate3d(0, 32px, 0) rotate(-8deg);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.08) translate3d(0, -6px, 0) rotate(3deg);
+    }
+    78% {
+      opacity: 1;
+      transform: scale(0.98) translate3d(0, 0, 0) rotate(-1deg);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1) translate3d(0, 0, 0) rotate(0deg);
+    }
+  }
+
+  @keyframes blHeartRise {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 12px, 0) scale(0.6);
+    }
+    20% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translate3d(var(--heart-dx, 0px), -120px, 0) scale(1.25);
+    }
+  }
+
+  .bl-sticker-float {
+    animation: blCoupleFloat 3.2s ease-in-out infinite;
+  }
+
+  .bl-sticker-poke:hover,
+  .bl-sticker-poke:active {
+    animation: blCouplePoke 520ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .bl-sticker-burst {
+    animation: blStickerBurst 520ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
+  }
+
+  .bl-heart-rise {
+    animation: blHeartRise 1.6s ease-out forwards;
+  }
+
   @keyframes blMoneyPopIn {
     0% {
       opacity: 0;
@@ -860,17 +934,10 @@
     font-family: Georgia, 'Cambria', 'Times New Roman', serif;
   }
 
-  /* Daylife unified photo+music motion */
-  @keyframes daylifeKenBurns {
-    0% {
-      transform: scale(1) translate3d(0%, 0%, 0);
-    }
-    50% {
-      transform: scale(1.075) translate3d(-1.4%, -1%, 0);
-    }
-    100% {
-      transform: scale(1.04) translate3d(1.2%, 0.8%, 0);
-    }
+  /* Daylife photo stays steady (no zoom in / zoom out) */
+  .daylife-ken-burns {
+    transform: none;
+    animation: none;
   }
 
   @keyframes daylifeEqBar {
@@ -882,14 +949,482 @@
     }
   }
 
-  .daylife-ken-burns {
-    animation: daylifeKenBurns 14s ease-in-out infinite alternate;
-    will-change: transform;
-  }
-
   .daylife-eq-bar {
     transform-origin: center bottom;
     animation: daylifeEqBar 0.72s ease-in-out infinite;
+  }
+
+  /* 3D Realistic Hardcover Journal Book */
+  .bl-book-stage {
+    perspective: 2200px;
+    perspective-origin: 50% 44%;
+  }
+
+  .bl-book-preserve {
+    transform-style: preserve-3d;
+  }
+
+  .bl-book-desk-shadow {
+    background: radial-gradient(ellipse at center, rgba(15, 10, 5, 0.36) 0%, rgba(15, 10, 5, 0.14) 52%, transparent 76%);
+    filter: blur(8px);
+    transform: rotateX(72deg) translateY(8px);
+    pointer-events: none;
+  }
+
+  .bl-book-cover-tilt {
+    transform-style: preserve-3d;
+    transform: rotateY(-16deg) rotateX(6deg);
+    transition: transform 640ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 640ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .bl-book-cover-tilt:hover {
+    transform: rotateY(-7deg) rotateX(2.5deg) translateY(-6px) scale(1.015);
+  }
+
+  .bl-book-cover-opening {
+    transform-style: preserve-3d;
+    transform-origin: left center;
+    animation: blBookCoverSwingOpen 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    will-change: transform, opacity;
+  }
+
+  .bl-book-face {
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+
+  .bl-book-face-back {
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: rotateY(180deg);
+  }
+
+  .bl-book-grain {
+    background-image:
+      radial-gradient(rgba(255, 255, 255, 0.055) 0.85px, transparent 0),
+      radial-gradient(rgba(0, 0, 0, 0.08) 0.85px, transparent 0),
+      linear-gradient(122deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.02) 32%, transparent 50%, rgba(0, 0, 0, 0.24) 100%);
+    background-size: 5px 5px, 7px 7px, 100% 100%;
+    background-position: 0 0, 2px 3px, 0 0;
+  }
+
+  .bl-book-spine-groove {
+    background: linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.35) 0%,
+      rgba(255, 255, 255, 0.14) 24%,
+      rgba(0, 0, 0, 0.48) 54%,
+      rgba(255, 255, 255, 0.12) 72%,
+      transparent 100%
+    );
+  }
+
+  .bl-book-page-block-edge {
+    background:
+      linear-gradient(180deg, rgba(212, 175, 55, 0.26) 0%, transparent 18%, transparent 82%, rgba(160, 124, 52, 0.24) 100%),
+      repeating-linear-gradient(
+        90deg,
+        #faf4e6 0px,
+        #faf4e6 1.5px,
+        #ded1b8 1.5px,
+        #ded1b8 2.8px
+      );
+    box-shadow: inset 3px 0 8px rgba(45, 32, 18, 0.28), inset 0 2px 4px rgba(255, 255, 255, 0.4);
+  }
+
+  .bl-book-bottom-edge {
+    background: repeating-linear-gradient(
+      180deg,
+      #f8f1e1 0px,
+      #f8f1e1 1.5px,
+      #d8c9ae 1.5px,
+      #d8c9ae 3px
+    );
+    box-shadow: inset 0 2px 5px rgba(45, 32, 18, 0.24);
+  }
+
+  .bl-book-ribbon {
+    background: linear-gradient(90deg, #6e1024 0%, #9f1b38 35%, #b92445 55%, #751228 100%);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+    box-shadow: 2px 4px 10px rgba(0, 0, 0, 0.35);
+  }
+
+  .bl-book-paper-left {
+    background-color: #fcf8ef;
+    background-image:
+      linear-gradient(90deg, rgba(60, 42, 24, 0.06) 0%, transparent 8%, transparent 76%, rgba(45, 30, 14, 0.16) 96%, rgba(28, 18, 8, 0.26) 100%),
+      repeating-linear-gradient(180deg, transparent 0px, transparent 27px, rgba(148, 128, 100, 0.13) 27px, rgba(148, 128, 100, 0.13) 28px);
+  }
+
+  html.dark .bl-book-paper-left {
+    background-color: #161d2b;
+    background-image:
+      linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0%, transparent 8%, transparent 76%, rgba(0, 0, 0, 0.45) 100%),
+      repeating-linear-gradient(180deg, transparent 0px, transparent 27px, rgba(148, 163, 184, 0.1) 27px, rgba(148, 163, 184, 0.1) 28px);
+  }
+
+  .bl-book-paper-right {
+    background-color: #fcf8ef;
+    background-image:
+      linear-gradient(270deg, rgba(60, 42, 24, 0.06) 0%, transparent 8%, transparent 76%, rgba(45, 30, 14, 0.16) 96%, rgba(28, 18, 8, 0.26) 100%),
+      repeating-linear-gradient(180deg, transparent 0px, transparent 27px, rgba(148, 128, 100, 0.13) 27px, rgba(148, 128, 100, 0.13) 28px);
+  }
+
+  html.dark .bl-book-paper-right {
+    background-color: #161d2b;
+    background-image:
+      linear-gradient(270deg, rgba(0, 0, 0, 0.22) 0%, transparent 8%, transparent 76%, rgba(0, 0, 0, 0.45) 100%),
+      repeating-linear-gradient(180deg, transparent 0px, transparent 27px, rgba(148, 163, 184, 0.1) 27px, rgba(148, 163, 184, 0.1) 28px);
+  }
+
+  .bl-book-stack-left {
+    box-shadow:
+      -2px 1px 0 -0.5px #f0e6d2,
+      -4px 2px 0 -1px rgba(105, 84, 58, 0.26),
+      -6px 3px 0 -1.5px #e4d8c0,
+      -8px 4px 0 -2px rgba(105, 84, 58, 0.24),
+      -10px 6px 14px -8px rgba(30, 18, 8, 0.35);
+  }
+
+  html.dark .bl-book-stack-left {
+    box-shadow:
+      -2px 1px 0 -0.5px #222d40,
+      -4px 2px 0 -1px rgba(255, 255, 255, 0.06),
+      -6px 3px 0 -1.5px #171f2f,
+      -8px 4px 0 -2px rgba(255, 255, 255, 0.05),
+      -10px 6px 16px -8px rgba(0, 0, 0, 0.65);
+  }
+
+  .bl-book-stack-right {
+    box-shadow:
+      2px 1px 0 -0.5px #f0e6d2,
+      4px 2px 0 -1px rgba(105, 84, 58, 0.26),
+      6px 3px 0 -1.5px #e4d8c0,
+      8px 4px 0 -2px rgba(105, 84, 58, 0.24),
+      10px 6px 14px -8px rgba(30, 18, 8, 0.35);
+  }
+
+  html.dark .bl-book-stack-right {
+    box-shadow:
+      2px 1px 0 -0.5px #222d40,
+      4px 2px 0 -1px rgba(255, 255, 255, 0.06),
+      6px 3px 0 -1.5px #171f2f,
+      8px 4px 0 -2px rgba(255, 255, 255, 0.05),
+      10px 6px 16px -8px rgba(0, 0, 0, 0.65);
+  }
+
+  .bl-book-leaf-next {
+    transform-style: preserve-3d;
+    transform-origin: left center;
+    animation: blBookLeafTurnNext 620ms cubic-bezier(0.24, 0.08, 0.22, 1) forwards;
+    will-change: transform, filter;
+  }
+
+  .bl-book-leaf-prev {
+    transform-style: preserve-3d;
+    transform-origin: right center;
+    animation: blBookLeafTurnPrev 620ms cubic-bezier(0.24, 0.08, 0.22, 1) forwards;
+    will-change: transform, filter;
+  }
+
+  .bl-book-single-leaf-next {
+    transform-style: preserve-3d;
+    transform-origin: left center;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    animation: blBookSingleLeafNext 580ms cubic-bezier(0.22, 0.08, 0.22, 1) forwards;
+    will-change: transform, opacity, filter;
+  }
+
+  .bl-book-single-leaf-prev {
+    transform-style: preserve-3d;
+    transform-origin: left center;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    animation: blBookSingleLeafPrev 580ms cubic-bezier(0.22, 0.08, 0.22, 1) forwards;
+    will-change: transform, opacity, filter;
+  }
+
+  .bl-book-single-stack {
+    box-shadow:
+      2px 0 0 -0.5px #f0e6d2,
+      4px 0 0 -1px rgba(105, 84, 58, 0.26),
+      6px 1px 0 -1.5px #e4d8c0,
+      8px 2px 0 -2px rgba(105, 84, 58, 0.22),
+      0 14px 28px -18px rgba(30, 18, 8, 0.48);
+  }
+
+  html.dark .bl-book-single-stack {
+    box-shadow:
+      2px 0 0 -0.5px #222d40,
+      4px 0 0 -1px rgba(255, 255, 255, 0.08),
+      6px 1px 0 -1.5px #182030,
+      8px 2px 0 -2px rgba(255, 255, 255, 0.05),
+      0 16px 32px -18px rgba(0, 0, 0, 0.8);
+  }
+
+  .bl-book-spread-enter {
+    animation: blBookSpreadFade 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .bl-book-shake {
+    animation: blBookShake 360ms ease-in-out;
+  }
+
+  @keyframes blBookCoverSwingOpen {
+    0% {
+      transform: rotateY(0deg);
+      opacity: 1;
+      filter: brightness(1);
+    }
+    48% {
+      transform: rotateY(-78deg);
+      opacity: 1;
+      filter: brightness(0.92);
+    }
+    82% {
+      transform: rotateY(-136deg);
+      opacity: 0.72;
+      filter: brightness(0.82);
+    }
+    100% {
+      transform: rotateY(-168deg);
+      opacity: 0;
+      filter: brightness(0.76);
+    }
+  }
+
+  @keyframes blBookSingleLeafNext {
+    0% {
+      transform: rotateY(0deg) skewY(0deg);
+      opacity: 1;
+      filter: brightness(1);
+    }
+    45% {
+      transform: rotateY(-58deg) skewY(-1.5deg);
+      opacity: 0.96;
+      filter: brightness(0.88);
+    }
+    100% {
+      transform: rotateY(-118deg) skewY(-2.5deg);
+      opacity: 0;
+      filter: brightness(0.75);
+    }
+  }
+
+  @keyframes blBookSingleLeafPrev {
+    0% {
+      transform: rotateY(-118deg) skewY(-2.5deg);
+      opacity: 0;
+      filter: brightness(0.75);
+    }
+    55% {
+      transform: rotateY(-46deg) skewY(-1deg);
+      opacity: 0.96;
+      filter: brightness(0.9);
+    }
+    100% {
+      transform: rotateY(0deg) skewY(0deg);
+      opacity: 1;
+      filter: brightness(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bl-book-cover-opening,
+    .bl-book-leaf-next,
+    .bl-book-leaf-prev,
+    .bl-book-single-leaf-next,
+    .bl-book-single-leaf-prev,
+    .bl-book-spread-enter {
+      animation-duration: 120ms !important;
+    }
+    .bl-book-cover-tilt,
+    .bl-book-cover-tilt:hover {
+      transition: none !important;
+      transform: none !important;
+    }
+  }
+
+  @keyframes blBookLeafTurnNext {
+    0% {
+      transform: rotateY(0deg);
+      filter: brightness(1);
+    }
+    50% {
+      transform: rotateY(-90deg);
+      filter: brightness(0.84);
+    }
+    100% {
+      transform: rotateY(-180deg);
+      filter: brightness(0.96);
+    }
+  }
+
+  @keyframes blBookLeafTurnPrev {
+    0% {
+      transform: rotateY(0deg);
+      filter: brightness(1);
+    }
+    50% {
+      transform: rotateY(90deg);
+      filter: brightness(0.84);
+    }
+    100% {
+      transform: rotateY(180deg);
+      filter: brightness(0.96);
+    }
+  }
+
+  @keyframes blBookSingleLeafNext {
+    0% {
+      transform: rotateY(0deg) translateZ(2px);
+      opacity: 1;
+      filter: brightness(1);
+    }
+    55% {
+      transform: rotateY(-68deg) translateZ(4px);
+      opacity: 0.92;
+      filter: brightness(0.88);
+    }
+    100% {
+      transform: rotateY(-112deg) translateZ(0px);
+      opacity: 0;
+      filter: brightness(0.74);
+    }
+  }
+
+  @keyframes blBookSingleLeafPrev {
+    0% {
+      transform: rotateY(-108deg) translateZ(0px);
+      opacity: 0;
+      filter: brightness(0.74);
+    }
+    38% {
+      transform: rotateY(-56deg) translateZ(4px);
+      opacity: 0.92;
+      filter: brightness(0.88);
+    }
+    100% {
+      transform: rotateY(0deg) translateZ(2px);
+      opacity: 1;
+      filter: brightness(1);
+    }
+  }
+
+  @keyframes blBookSpreadFade {
+    0% {
+      opacity: 0.55;
+      transform: scale(0.99);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes blBookShake {
+    0%, 100% { transform: translateX(0); }
+    22% { transform: translateX(-7px); }
+    44% { transform: translateX(7px); }
+    66% { transform: translateX(-4px); }
+    84% { transform: translateX(4px); }
+  }
+
+  /* Live In-App Spotlight Tour Glow & Smooth Gliding Devey Coachmark */
+  @keyframes blTourBackdropIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes blTourHaloPulse {
+    0%, 100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes blTourContentFade {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  .bl-tour-backdrop-in {
+    animation: blTourBackdropIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .bl-tour-ring-smooth {
+    transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      height 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-radius 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 320ms ease;
+    will-change: transform, width, height;
+  }
+
+  .bl-tour-halo {
+    animation: blTourHaloPulse 2.4s ease-in-out infinite;
+  }
+
+  .bl-tour-card-glide {
+    transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .bl-tour-content-fade {
+    animation: blTourContentFade 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Custom tansan badge ambient glow & outer twinkling sparkles */
+  @keyframes blBadgeGlowPulse {
+    0%, 100% {
+      opacity: 0.42;
+      transform: scale(0.92);
+    }
+    50% {
+      opacity: 0.9;
+      transform: scale(1.16);
+    }
+  }
+
+  @keyframes blBadgeSparkleTwinkle {
+    0%, 100% {
+      opacity: 0.15;
+      transform: scale(0.35) rotate(0deg);
+    }
+    45% {
+      opacity: 1;
+      transform: scale(1.08) rotate(18deg);
+    }
+    65% {
+      opacity: 0.72;
+      transform: scale(0.82) rotate(28deg);
+    }
+  }
+
+  .bl-badge-glow {
+    animation: blBadgeGlowPulse 2.4s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .bl-badge-sparkle {
+    transform-origin: center;
+    animation: blBadgeSparkleTwinkle 2.1s ease-in-out infinite;
+    will-change: transform, opacity;
   }
 }
 

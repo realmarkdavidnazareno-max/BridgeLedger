@@ -2,19 +2,11 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
-  ArrowUpRight,
-  BookOpen,
-  Calculator,
   CheckCircle2,
-  CheckSquare,
   Plus,
-  ReceiptText,
   RefreshCw,
-  Settings,
   SlidersHorizontal,
-  Target,
   TrendingUp,
-  Users,
 } from 'lucide-react';
 import {
   Area,
@@ -29,12 +21,11 @@ import {
 } from 'recharts';
 import type { AppState, Currency, TabId, TaskItem } from '../types';
 import {
+  formatCurrency,
+  formatMonthLabel,
   computeCashFlowTrend,
   computeCategoryBreakdown,
   computeMonthlyMetrics,
-  formatCurrency,
-  formatMonthLabel,
-  ntdToPhp,
   phpToNtd,
 } from '../utils/finance';
 import {
@@ -43,13 +34,12 @@ import {
   CurrencyFlagBadge,
 } from './Logos';
 import { getThemePolarity } from '../utils/themes';
-import { getOverviewRemittanceQuotes } from '../utils/remittance';
-import { formatRelativeUpdateTime } from '../utils/journal';
 import {
-  computeBranchPayout,
-  evaluateBranchRateStatus,
-  type FavoriteBranchState,
-} from '../utils/favoriteBranch';
+  compareRemittanceChannels,
+  getOverviewRemittanceQuotes,
+} from '../utils/remittance';
+import { formatRelativeUpdateTime } from '../utils/journal';
+import type { FavoriteBranchState } from '../utils/favoriteBranch';
 import { FavoriteBranchCard } from './FavoriteBranchModal';
 
 interface OverviewViewProps {
@@ -71,7 +61,7 @@ interface OverviewViewProps {
   onPayAndLogTask: (task: TaskItem) => void;
 }
 
-const SLIDE_LABELS = ['Net Worth', 'TW Living', 'PH Vault', 'Remittance'] as const;
+const SLIDE_LABELS = ['TW Living', 'Net Worth', 'PH Vault', 'Remittance'] as const;
 
 const ProgressRing: React.FC<{
   pct: number;
@@ -119,11 +109,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   state,
   favoriteBranch,
   rateRefreshing = false,
-  pendingTaskCount = 0,
   onRefreshRate,
   onUseAutoLiveRate,
   onOpenFavoriteBranch,
-  onOpenSettings,
   onNavigate,
   onOpenBudgetModal,
   onQuickRemittance,
@@ -131,11 +119,25 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 }) => {
   const [chartMode, setChartMode] = useState<'NTD' | 'PHP'>('NTD');
   const [categoryCurrency, setCategoryCurrency] = useState<'ALL' | Currency>('ALL');
-  const [fxAmount, setFxAmount] = useState<string>('15000');
-  const [fxDirection, setFxDirection] = useState<'NTD_TO_PHP' | 'PHP_TO_NTD'>('NTD_TO_PHP');
   const [overviewSendNtd, setOverviewSendNtd] = useState<number>(10000);
+  const [selectedRemitAppId, setSelectedRemitAppId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('bl_overview_remit_app_v1') || 'favorite-branch';
+    } catch {
+      return 'favorite-branch';
+    }
+  });
   const [activeSlide, setActiveSlide] = useState(0);
   const [clockTick, setClockTick] = useState(0);
+
+  const handleSelectRemitApp = useCallback((channelId: string) => {
+    setSelectedRemitAppId(channelId);
+    try {
+      window.localStorage.setItem('bl_overview_remit_app_v1', channelId);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   React.useEffect(() => {
     const id = window.setInterval(() => setClockTick((t) => t + 1), 15_000);
@@ -143,6 +145,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }, []);
 
   const deckRef = useRef<HTMLDivElement | null>(null);
+
+  const allRemitChannels = useMemo(
+    () => compareRemittanceChannels(overviewSendNtd, state.fx.rate, undefined, favoriteBranch),
+    [overviewSendNtd, state.fx.rate, favoriteBranch]
+  );
 
   const overviewRemitQuotes = useMemo(
     () => getOverviewRemittanceQuotes(overviewSendNtd, state.fx.rate, favoriteBranch),
@@ -253,12 +260,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     [state.tasks]
   );
 
-  const parsedFxInput = Math.max(0, Number(fxAmount) || 0);
-  const convertedValue =
-    fxDirection === 'NTD_TO_PHP'
-      ? ntdToPhp(parsedFxInput, state.fx.rate)
-      : phpToNtd(parsedFxInput, state.fx.rate);
-
   const remitProgressPct =
     state.budgets.monthlyRemittanceTargetNtd > 0
       ? Math.min(
@@ -270,15 +271,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const isDark = getThemePolarity(state.theme) === 'dark';
   const gridStroke = isDark ? 'rgba(148, 163, 184, 0.14)' : '#CBD5E1';
   const axisTick = isDark ? '#94A3B8' : '#64748B';
-
-  const handleLogRemitFromConverter = () => {
-    const ntdVal =
-      fxDirection === 'NTD_TO_PHP'
-        ? parsedFxInput
-        : Math.round(phpToNtd(parsedFxInput, state.fx.rate));
-    if (ntdVal <= 0) return;
-    onQuickRemittance(ntdVal, `Converted at 1 NTD = ${state.fx.rate} PHP`);
-  };
 
   const handleDeckScroll = useCallback(() => {
     const el = deckRef.current;
@@ -319,7 +311,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         : 'text-sky-500';
 
   const heroCard = (
-    <div className="bl-hero-card rounded-2xl p-5 flex flex-col justify-between gap-5 relative overflow-hidden text-white min-h-[188px]">
+    <div
+      data-tour="overview-hero-mobile"
+      className="bl-hero-card rounded-2xl p-5 flex flex-col justify-between gap-5 relative overflow-hidden text-white min-h-[188px]"
+    >
       {/* Subtle geometric arc watermark (pure vector, zero clutter) */}
       <svg
         aria-hidden="true"
@@ -513,11 +508,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div
           ref={deckRef}
           data-swipe-ignore="true"
+          data-testid="overview-card-deck"
           onScroll={handleDeckScroll}
           className="flex gap-3 overflow-x-auto snap-x snap-mandatory -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 pb-1 bl-no-scrollbar"
         >
-          <div className="w-[88%] sm:w-[68%] md:w-[56%] shrink-0 snap-center">{heroCard}</div>
           <div className="w-[88%] sm:w-[68%] md:w-[56%] shrink-0 snap-center">{twLivingCard}</div>
+          <div className="w-[88%] sm:w-[68%] md:w-[56%] shrink-0 snap-center">{heroCard}</div>
           <div className="w-[88%] sm:w-[68%] md:w-[56%] shrink-0 snap-center">{phVaultCard}</div>
           <div className="w-[88%] sm:w-[68%] md:w-[56%] shrink-0 snap-center">{remittanceCard}</div>
         </div>
@@ -552,7 +548,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
       {/* DESKTOP: Executive Wealth Banner + 3 Spacious Equal Wallet Cards */}
       <section aria-label="Monthly Financial Summary" className="hidden xl:flex flex-col gap-4">
-        <div className="bl-hero-card rounded-2xl px-7 py-5 flex items-center justify-between gap-6 relative overflow-hidden text-white">
+        <div
+          data-tour="overview-hero-desktop"
+          className="bl-hero-card rounded-2xl px-7 py-5 flex items-center justify-between gap-6 relative overflow-hidden text-white"
+        >
           <svg
             aria-hidden="true"
             viewBox="0 0 420 140"
@@ -627,28 +626,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {/* Live NTD ⇄ PHP Conversion & Daily Taiwan Remittance Rates */}
       <section
         aria-label="Live NTD to PHP exchange rate and Taiwan remittance rates"
-        className="bl-card rounded-2xl p-4 sm:p-5 space-y-4"
+        className="bl-card rounded-2xl p-3 sm:p-4 space-y-2.5 sm:space-y-3"
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4 min-w-0">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex items-center -space-x-1.5 shrink-0">
-              <CurrencyFlagBadge currency="NTD" size="md" />
-              <CurrencyFlagBadge currency="PHP" size="md" />
+              <CurrencyFlagBadge currency="NTD" size="sm" />
+              <CurrencyFlagBadge currency="PHP" size="sm" />
             </div>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <p className="text-base sm:text-lg font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-none">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <p className="text-sm sm:text-base font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-none">
                   1 NTD ={' '}
                   <span className="text-emerald-600 dark:text-emerald-400">
                     {state.fx.rate.toFixed(4)} PHP
                   </span>
                 </p>
-                <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                   1 PHP = {(1 / state.fx.rate).toFixed(4)} NTD
                 </span>
               </div>
-              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
                   <span
                     aria-hidden="true"
                     className={`w-1.5 h-1.5 rounded-full ${
@@ -660,31 +659,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     }`}
                   />
                   {state.fx.source === 'manual'
-                    ? 'Manual rate pinned'
+                    ? 'Manual rate'
                     : state.fx.source === 'live'
-                      ? 'Auto live FX · Every 60s'
-                      : 'Auto-retrying FX'}
+                      ? 'Auto live · 60s'
+                      : 'Retrying FX'}
                 </span>
-                <span>· Updated {rateUpdatedLabel}</span>
-                {state.fx.provider && state.fx.source !== 'manual' && (
-                  <span className="hidden sm:inline">· {state.fx.provider}</span>
-                )}
+                <span>· {rateUpdatedLabel}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center justify-between sm:justify-start gap-2 w-full xl:w-auto">
             <div
               role="group"
               aria-label="Preview send amount in NTD"
-              className="inline-flex items-center gap-1 p-1 rounded-xl bl-card-inset"
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bl-card-inset"
             >
               {[5000, 10000, 20000].map((amt) => (
                 <button
                   key={amt}
                   type="button"
                   onClick={() => setOverviewSendNtd(amt)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-num font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-2 py-1 rounded-md text-[10.5px] font-mono-num font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     overviewSendNtd === amt
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -695,14 +691,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {state.fx.source === 'manual' && onUseAutoLiveRate && (
                 <button
                   type="button"
                   onClick={onUseAutoLiveRate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-medium transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  Use Auto Live
+                  Auto Live
                 </button>
               )}
 
@@ -712,9 +708,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   onClick={onRefreshRate}
                   disabled={rateRefreshing}
                   aria-label="Refresh live exchange rate"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bl-card-inset text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bl-card-inset text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${rateRefreshing ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3 h-3 ${rateRefreshing ? 'animate-spin' : ''}`} />
                   <span className="hidden sm:inline">{rateRefreshing ? 'Updating...' : 'Refresh'}</span>
                 </button>
               )}
@@ -722,38 +718,44 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('remittances')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 transition-colors whitespace-nowrap cursor-pointer"
               >
                 Compare all
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3 h-3" />
               </button>
             </div>
           </div>
         </div>
 
-        {/* Featured Favorite Remittance Branch (with exact user logo & actual rate tracker) */}
+        {/* Selectable Remittance App Rate Card */}
         {favoriteBranch && onOpenFavoriteBranch && (
           <FavoriteBranchCard
             branch={favoriteBranch}
             liveRate={state.fx.rate}
             sendNtd={overviewSendNtd}
+            channels={allRemitChannels}
+            selectedChannelId={selectedRemitAppId}
+            onSelectChannel={handleSelectRemitApp}
             onOpenEditor={onOpenFavoriteBranch}
-            onQuickLog={() => {
-              const evalRes = evaluateBranchRateStatus(favoriteBranch, state.fx.rate);
-              const payout = computeBranchPayout(
-                overviewSendNtd,
-                evalRes.effectiveRate,
-                favoriteBranch.feeNtd
-              );
+            onQuickLog={(picked) => {
+              const targetRow =
+                picked ??
+                allRemitChannels.find((c) => c.id === 'favorite-branch') ??
+                allRemitChannels[0];
+              if (!targetRow) return;
               onQuickRemittance(
                 overviewSendNtd,
-                `${favoriteBranch.name} · Fee ${
-                  favoriteBranch.feeNtd === 0 ? 'Free' : `NT$${favoriteBranch.feeNtd}`
-                } · ${evalRes.mode === 'actual' ? 'Actual branch rate' : 'Est. rate'}`,
+                `${targetRow.name} · Fee ${
+                  targetRow.feeNtd === 0 ? 'Free' : `NT$${targetRow.feeNtd}`
+                } · ${
+                  targetRow.isFavoriteBranch && targetRow.branchMode === 'actual'
+                    ? 'Actual branch rate'
+                    : 'Est. rate'
+                }`,
                 {
-                  title: `Remittance via ${favoriteBranch.name}`,
-                  lockedRate: evalRes.effectiveRate,
-                  convertedPhpAmount: payout.netPhp,
+                  title: `Remittance via ${targetRow.name}`,
+                  lockedRate: targetRow.effectiveRate,
+                  convertedPhpAmount: targetRow.netPhp,
                 }
               );
             }}
@@ -762,7 +764,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         )}
 
         {/* Everyday Taiwan → PH Remittance Provider Estimates */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-1.5 sm:gap-2">
           {overviewRemitQuotes.map((ch, idx) => {
             const shortLabel = ch.isFavoriteBranch
               ? /\bfee\b|feemobile|far\s*east/i.test(ch.name)
@@ -775,56 +777,46 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   .replace(' → PH Bank', '')
                   .replace('QPay → SeaBank', 'QPay')
                   .replace('RemitApp → Maya', 'RemitApp');
+            const isSelected = ch.id === selectedRemitAppId;
             return (
               <button
                 key={ch.id}
                 type="button"
-                onClick={() =>
-                  ch.isFavoriteBranch && onOpenFavoriteBranch
-                    ? onOpenFavoriteBranch()
-                    : onNavigate('remittances')
-                }
-                className={`text-left rounded-xl p-3 border transition-colors cursor-pointer ${
-                  idx === 0
-                    ? 'border-emerald-500/35 bg-emerald-500/6 hover:bg-emerald-500/10'
-                    : ch.isFavoriteBranch
-                      ? 'border-sky-500/35 bg-sky-500/5 hover:border-sky-500/55'
+                onClick={() => handleSelectRemitApp(ch.id)}
+                className={`text-left rounded-lg p-2 sm:p-2.5 border transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'border-sky-500/60 bg-sky-500/10'
+                    : idx === 0
+                      ? 'border-emerald-500/35 bg-emerald-500/6 hover:bg-emerald-500/10'
                       : 'border-slate-200/80 dark:border-white/8 bl-card-inset hover:border-sky-500/35'
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <BankLogoBadge
                     name={ch.logoName}
                     size="sm"
                     customImgSrc={ch.customImgSrc}
                   />
-                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
                     {shortLabel}
                   </span>
                 </div>
-                <p className="mt-2 text-sm font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-none">
+                <p className="mt-1.5 text-xs sm:text-sm font-bold font-mono-num text-slate-900 dark:text-slate-50 leading-none">
                   {formatCurrency(ch.netPhp, 'PHP')}
                 </p>
-                <p className="mt-1 text-[10px] font-mono-num text-slate-500 dark:text-slate-400 truncate">
+                <p className="mt-0.5 text-[10px] font-mono-num text-slate-500 dark:text-slate-400 truncate">
                   {ch.effectiveRate.toFixed(3)} · {ch.feeNtd === 0 ? 'Free' : `NT$${ch.feeNtd}`}
-                  {ch.isActualBranchRate && ch.branchMode === 'actual' ? ' · Real' : ''}
                 </p>
               </button>
             );
           })}
         </div>
-
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Daily Taiwan → PH quotes for{' '}
-          <span className="font-mono-num font-medium">{formatCurrency(overviewSendNtd, 'NTD')}</span>.
-          Other providers are estimated from live FX minus typical fees & spreads; update your favorite branch above with today’s exact posted rate.
-        </p>
       </section>
 
-      {/* Main Analytics Row: Rich Cash Flow Infographic + Live FX Converter */}
-      <section className="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6 items-stretch">
+      {/* Main Analytics Row: Full-Width Cash Flow Infographic */}
+      <section className="bl-card rounded-2xl p-4 sm:p-6 flex flex-col gap-4 sm:gap-5">
         {/* Upgraded Multi-Layer Cash Flow & Remittance Infographic */}
-        <div className="xl:col-span-2 bl-card rounded-2xl p-4 sm:p-6 flex flex-col gap-4 sm:gap-5">
+        <div className="flex flex-col gap-4 sm:gap-5">
           {/* Header + Currency Toggle */}
           <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
             <div className="flex items-start gap-2.5 sm:gap-3">
@@ -1171,113 +1163,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Live FX Converter & Quick Remittance */}
-        <div className="bl-card rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="flex items-center -space-x-1.5">
-                  <CurrencyFlagBadge
-                    currency={fxDirection === 'NTD_TO_PHP' ? 'NTD' : 'PHP'}
-                    size="sm"
-                  />
-                  <CurrencyFlagBadge
-                    currency={fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD'}
-                    size="sm"
-                  />
-                </div>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  FX Bridge Converter
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setFxDirection((d) => (d === 'NTD_TO_PHP' ? 'PHP_TO_NTD' : 'NTD_TO_PHP'))
-                }
-                aria-label="Swap conversion direction"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                Swap
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 font-mono-num">
-              1 NTD = {state.fx.rate.toFixed(4)} PHP · 1 PHP = {(1 / state.fx.rate).toFixed(4)} NTD
-            </p>
-          </div>
-
-          <div className="space-y-4">
-            <div>
-              <label
-                htmlFor="fx-converter-input"
-                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
-              >
-                {fxDirection === 'NTD_TO_PHP' ? 'Send from Taiwan (NTD)' : 'Target in Philippines (PHP)'}
-              </label>
-              <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-mono-num text-slate-400">
-                  {fxDirection === 'NTD_TO_PHP' ? 'NT$' : '₱'}
-                </span>
-                <input
-                  id="fx-converter-input"
-                  type="number"
-                  min="0"
-                  step="100"
-                  value={fxAmount}
-                  onChange={(e) => setFxAmount(e.target.value)}
-                  className="w-full pl-11 pr-4 py-2.5 rounded-xl bl-card-inset text-base font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                />
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-gradient-to-br from-sky-500/10 via-transparent to-emerald-500/12 border border-sky-500/15 dark:border-white/10 p-4 flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {fxDirection === 'NTD_TO_PHP' ? 'Estimated PHP received' : 'Required Taiwan NTD'}
-                </p>
-                <p className="mt-1 text-2xl font-bold font-mono-num text-emerald-600 dark:text-emerald-400">
-                  {formatCurrency(
-                    convertedValue,
-                    fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD',
-                    2
-                  )}
-                </p>
-              </div>
-              <CurrencyFlagBadge
-                currency={fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD'}
-                size="lg"
-              />
-            </div>
-
-            <div className="grid grid-cols-4 gap-2">
-              {[5000, 10000, 15000, 20000].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    setFxDirection('NTD_TO_PHP');
-                    setFxAmount(String(preset));
-                  }}
-                  className="py-1.5 rounded-lg text-xs font-mono-num bl-card-inset text-slate-700 dark:text-slate-200 hover:border-sky-500/40 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  NT${(preset / 1000).toFixed(0)}k
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleLogRemitFromConverter}
-            disabled={parsedFxInput <= 0}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 active:scale-[0.99] disabled:opacity-50 text-white text-sm font-semibold transition-all whitespace-nowrap shadow-sm cursor-pointer"
-          >
-            <span>Log as PH Remittance</span>
-            <ArrowUpRight className="w-4 h-4" />
-          </button>
-        </div>
       </section>
 
       {/* Bottom Row: Category Spending Breakdown + Upcoming Bills & Goals */}
@@ -1482,174 +1367,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     </div>
                   );
                 })
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Quick Access Hub: Personal, Tools & Social, and Settings */}
-      <section className="bl-card rounded-2xl p-4 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Quick Access
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Jump directly to your Personal workspace, Tools &amp; Social, or Settings
-            </p>
-          </div>
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bl-card-inset text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer"
-            >
-              <Settings className="w-4 h-4" />
-              <span>Settings</span>
-            </button>
-          )}
-        </div>
-
-        <div className="grid md:grid-cols-2 gap-5">
-          {/* Personal Group */}
-          <div className="space-y-2.5">
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
-              Personal
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {(
-                [
-                  {
-                    id: 'ledger',
-                    label: 'Expense Ledger',
-                    desc: 'Track income & expenses',
-                    icon: ReceiptText,
-                    accent: 'text-sky-500 bg-sky-500/12',
-                  },
-                  {
-                    id: 'tasks',
-                    label: 'Bills & Tasks',
-                    desc:
-                      pendingTaskCount > 0
-                        ? `${pendingTaskCount} pending bill${pendingTaskCount === 1 ? '' : 's'}`
-                        : 'Bills & due reminders',
-                    icon: CheckSquare,
-                    accent: 'text-amber-500 bg-amber-500/12',
-                  },
-                  {
-                    id: 'goals',
-                    label: 'Savings Goals',
-                    desc: `${state.goals.length} active milestone${state.goals.length === 1 ? '' : 's'}`,
-                    icon: Target,
-                    accent: 'text-emerald-500 bg-emerald-500/12',
-                  },
-                  {
-                    id: 'journal',
-                    label: 'Journal & Planner',
-                    desc: 'Notes, to-dos & schedule',
-                    icon: BookOpen,
-                    accent: 'text-violet-500 bg-violet-500/12',
-                  },
-                ] as const
-              ).map(({ id, label, desc, icon: Icon, accent }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onNavigate(id)}
-                  className="flex items-center gap-3 p-3 rounded-xl bl-card-inset text-left hover:ring-1 hover:ring-sky-500/35 transition-all cursor-pointer group"
-                >
-                  <span
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${accent}`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {label}
-                    </span>
-                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {desc}
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Tools & Social Group */}
-          <div className="space-y-2.5">
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
-              Tools &amp; Social
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {(
-                [
-                  {
-                    id: 'remittances',
-                    label: 'Remittances',
-                    desc: 'FX rate alerts & transfers',
-                    icon: ArrowLeftRight,
-                    accent: 'text-teal-500 bg-teal-500/12',
-                  },
-                  {
-                    id: 'community',
-                    label: 'Community',
-                    desc: 'Board, friends, chat & alerts',
-                    icon: Users,
-                    accent: 'text-rose-500 bg-rose-500/12',
-                  },
-                  {
-                    id: 'calculator',
-                    label: 'Bank Calculator',
-                    desc: 'Compare PH & TW yield',
-                    icon: Calculator,
-                    accent: 'text-indigo-500 bg-indigo-500/12',
-                  },
-                ] as const
-              ).map(({ id, label, desc, icon: Icon, accent }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onNavigate(id)}
-                  className="flex items-center gap-3 p-3 rounded-xl bl-card-inset text-left hover:ring-1 hover:ring-sky-500/35 transition-all cursor-pointer group"
-                >
-                  <span
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${accent}`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {label}
-                    </span>
-                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {desc}
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                </button>
-              ))}
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="flex items-center gap-3 p-3 rounded-xl bl-card-inset text-left hover:ring-1 hover:ring-sky-500/35 transition-all cursor-pointer group"
-                >
-                  <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300 bg-slate-500/12">
-                    <Settings className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      Settings
-                    </span>
-                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      Themes, backup &amp; security
-                    </span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                </button>
               )}
             </div>
           </div>

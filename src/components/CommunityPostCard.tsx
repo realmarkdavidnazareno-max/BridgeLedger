@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { mediaCoordinator } from '../utils/mediaCoordinator';
+import { isAudioUnlocked, mediaCoordinator, subscribeAudioUnlock } from '../utils/mediaCoordinator';
 import {
   ChevronRight,
   Copy,
@@ -8,13 +8,12 @@ import {
   Heart,
   Loader2,
   MessageCircle,
-  Music,
-  Pause,
-  Play,
   RefreshCw,
   Repeat2,
   Send,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { PostComment, SocialPost, SocialProfile } from '../types';
@@ -29,7 +28,6 @@ import {
   togglePostLike,
 } from '../lib/socialStore';
 import {
-  formatAudioTime,
   formatCompactSocialCount,
   formatRelativeSocialTime,
   formatSocialHandle,
@@ -48,6 +46,8 @@ import { CommunityVideoPlayer } from './CommunityVideoPlayer';
 import { CommunityMentionInput } from './CommunityMentionInput';
 import { CommunityPhotoCollage, CommunityPhotoLightbox } from './CommunityPhotoCollage';
 import { getPostPhotoUrls } from '../utils/collage';
+import { VerifiedBadge } from './VerifiedBadge';
+import type { VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import type { SocialReportTarget } from './CommunityReportModal';
 
 interface CommunityPostCardProps {
@@ -57,6 +57,7 @@ interface CommunityPostCardProps {
   allProfiles?: ReadonlyArray<SocialProfile>;
   followingIds?: ReadonlySet<string>;
   followerIds?: ReadonlySet<string>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   highlighted?: boolean;
   autoOpenComments?: boolean;
   transparentSurface?: boolean;
@@ -67,72 +68,173 @@ interface CommunityPostCardProps {
   onToast: (message: string) => void;
 }
 
-const InlineSongPlayer: React.FC<{ src: string; title?: string }> = ({ src, title }) => {
+function splitTrackMeta(raw?: string): { songTitle: string; artist: string } {
+  const clean = (raw || '').trim();
+  if (!clean) return { songTitle: 'Attached song', artist: 'Music clip' };
+  const emParts = clean.split(/\s*[—–]\s*/);
+  if (emParts.length >= 2 && emParts[0].trim() && emParts.slice(1).join(' — ').trim()) {
+    return {
+      songTitle: emParts[0].trim(),
+      artist: emParts.slice(1).join(' — ').trim(),
+    };
+  }
+  const dashParts = clean.split(/\s+-\s+/);
+  if (dashParts.length >= 2 && dashParts[0].trim() && dashParts.slice(1).join(' - ').trim()) {
+    return {
+      songTitle: dashParts[0].trim(),
+      artist: dashParts.slice(1).join(' - ').trim(),
+    };
+  }
+  return { songTitle: clean, artist: 'Community soundtrack' };
+}
+
+const InlineSongPlayer: React.FC<{ src: string; title?: string; autoPlayOnScroll?: boolean }> = ({
+  src,
+  title,
+  autoPlayOnScroll = true,
+}) => {
   const playerId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const programmaticPauseRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const inViewRef = useRef(false);
+
   const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(false);
   const [error, setError] = useState(false);
+
+  const { songTitle, artist } = splitTrackMeta(title);
+
+  useEffect(() => {
+    setPlaying(false);
+    setError(false);
+    userPausedRef.current = false;
+  }, [src]);
 
   useEffect(() => {
     const unregister = mediaCoordinator.register(playerId, () => {
       const el = audioRef.current;
       if (el && !el.paused) {
+        programmaticPauseRef.current = true;
         el.pause();
       }
     });
     const el = audioRef.current;
     return () => {
       unregister();
-      if (el) el.pause();
+      if (el) {
+        programmaticPauseRef.current = true;
+        el.pause();
+      }
     };
   }, [playerId]);
 
-  const togglePlay = () => {
-    const el = audioRef.current;
-    if (!el || error) return;
-    if (el.paused) {
+  useEffect(() => {
+    if (!autoPlayOnScroll || error) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+
+    let unsubscribeUnlock: (() => void) | null = null;
+
+    const tryAutoPlay = () => {
+      const el = audioRef.current;
+      if (!el || userPausedRef.current || !inViewRef.current || !el.paused) return;
       mediaCoordinator.notifyStarted(playerId);
-      void el.play().catch(() => {
-        setPlaying(false);
-        setError(true);
-      });
-    } else {
-      el.pause();
+      const promise = el.play();
+      if (promise && typeof promise.catch === 'function') {
+        void promise.catch((err: unknown) => {
+          const name = err instanceof Error ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'AbortError') {
+            setPlaying(false);
+            if (!unsubscribeUnlock && !isAudioUnlocked()) {
+              unsubscribeUnlock = subscribeAudioUnlock(() => {
+                unsubscribeUnlock = null;
+                tryAutoPlay();
+              });
+            }
+            return;
+          }
+          setPlaying(false);
+        });
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        const el = audioRef.current;
+        if (!entry || !el) return;
+
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.2) {
+          inViewRef.current = false;
+          if (!el.paused) {
+            programmaticPauseRef.current = true;
+            el.pause();
+          }
+          if (entry.intersectionRatio < 0.1) {
+            userPausedRef.current = false;
+          }
+          return;
+        }
+
+        if (entry.intersectionRatio >= 0.45) {
+          inViewRef.current = true;
+          if (!userPausedRef.current && el.paused) {
+            tryAutoPlay();
+          }
+        }
+      },
+      { threshold: [0.1, 0.2, 0.45] }
+    );
+
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      if (unsubscribeUnlock) {
+        unsubscribeUnlock();
+        unsubscribeUnlock = null;
+      }
+    };
+  }, [autoPlayOnScroll, src, error, playerId]);
+
+  const toggleMute = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    const nextMuted = !muted;
+    el.muted = nextMuted;
+    setMuted(nextMuted);
+    if (!nextMuted && el.paused && !error) {
+      userPausedRef.current = false;
+      mediaCoordinator.notifyStarted(playerId);
+      void el.play().catch(() => {});
     }
   };
 
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const el = audioRef.current;
-    const next = Number(e.target.value);
-    if (!el || !Number.isFinite(next)) return;
-    el.currentTime = next;
-    setCurrentTime(next);
-  };
-
-  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-
   return (
-    <div className="flex items-center gap-3 rounded-xl px-3 py-2.5 bg-gradient-to-r from-violet-500/10 via-fuchsia-500/8 to-amber-500/10 ring-1 ring-violet-500/20 dark:ring-violet-400/25">
+    <div
+      ref={containerRef}
+      data-testid="inline-song-player"
+      data-playing={playing && !muted ? 'true' : 'false'}
+      className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400"
+    >
       <audio
         ref={audioRef}
         src={src}
-        preload="metadata"
+        loop
+        muted={muted}
+        playsInline
+        preload={autoPlayOnScroll ? 'auto' : 'metadata'}
+        className="hidden"
         onPlay={() => {
           mediaCoordinator.notifyStarted(playerId);
           setPlaying(true);
         }}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
+        onPause={() => {
+          if (programmaticPauseRef.current) {
+            programmaticPauseRef.current = false;
+          }
           setPlaying(false);
-          setCurrentTime(0);
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-          setError(false);
         }}
         onError={() => {
           setPlaying(false);
@@ -140,51 +242,40 @@ const InlineSongPlayer: React.FC<{ src: string; title?: string }> = ({ src, titl
         }}
       />
 
-      <button
-        type="button"
-        onClick={togglePlay}
-        disabled={error}
-        aria-label={playing ? `Pause ${title || 'song'}` : `Play ${title || 'song'}`}
-        className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-sm flex items-center justify-center shrink-0 cursor-pointer hover:brightness-110 active:scale-95 transition-transform disabled:opacity-50"
-      >
-        {playing ? (
-          <Pause className="w-4 h-4 fill-current" />
-        ) : (
-          <Play className="w-4 h-4 fill-current ml-0.5" />
-        )}
-      </button>
-
-      <div className="flex-1 min-w-0 space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Music
-              className={`w-3.5 h-3.5 text-violet-500 dark:text-violet-400 shrink-0 ${
-                playing ? 'motion-safe:animate-spin [animation-duration:6s]' : ''
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="inline-flex items-end gap-[1.5px] h-2.5 shrink-0" aria-hidden="true">
+          {[0, 140, 280].map((delay) => (
+            <span
+              key={delay}
+              className={`w-[2px] h-full rounded-full daylife-eq-bar motion-reduce:animate-none ${
+                playing && !muted ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-slate-400/60'
               }`}
-              aria-hidden="true"
+              style={{
+                animationDelay: `${delay}ms`,
+                animationPlayState: playing && !muted ? 'running' : 'paused',
+              }}
             />
-            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {title || 'Attached song'}
-            </span>
-          </div>
-          <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 shrink-0">
-            {error
-              ? 'Unavailable'
-              : `${formatAudioTime(currentTime)} / ${safeDuration > 0 ? formatAudioTime(safeDuration) : '--:--'}`}
-          </span>
-        </div>
-        <input
-          type="range"
-          min={0}
-          max={safeDuration || 1}
-          step={0.1}
-          value={safeDuration > 0 ? Math.min(currentTime, safeDuration) : 0}
-          onChange={handleSeek}
-          disabled={error || safeDuration <= 0}
-          aria-label="Seek song"
-          className="w-full h-1.5 rounded-full accent-violet-500 cursor-pointer disabled:opacity-40"
-        />
+          ))}
+        </span>
+        <span className="truncate">
+          <span className="font-medium text-slate-700 dark:text-slate-200">{songTitle}</span>
+          {artist && artist !== 'Community soundtrack' && artist !== 'Music clip' && (
+            <span className="text-slate-400 dark:text-slate-500"> · {artist}</span>
+          )}
+        </span>
       </div>
+
+      {!error && (
+        <button
+          type="button"
+          onClick={toggleMute}
+          aria-label={muted ? `Unmute ${songTitle}` : `Mute ${songTitle}`}
+          title={muted ? 'Unmute background song' : 'Mute background song'}
+          className="p-1 rounded-full hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
+        >
+          {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+        </button>
+      )}
     </div>
   );
 };
@@ -196,6 +287,7 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
   allProfiles = [],
   followingIds,
   followerIds,
+  verifiedBadges,
   highlighted = false,
   autoOpenComments = false,
   transparentSurface = false,
@@ -547,6 +639,9 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
               >
                 {post.authorName}
               </button>
+              {verifiedBadges?.has(post.ownerId) && (
+                <VerifiedBadge badge={verifiedBadges.get(post.ownerId)} size="xs" />
+              )}
               {visitorPost && post.wallOwnerId && post.wallOwnerName && (
                 <>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
@@ -566,6 +661,9 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
                   >
                     {post.wallOwnerName}
                   </button>
+                  {verifiedBadges?.has(post.wallOwnerId) && (
+                    <VerifiedBadge badge={verifiedBadges.get(post.wallOwnerId)} size="xs" />
+                  )}
                 </>
               )}
               {isFriend && !isMine && !visitorPost && (
@@ -690,14 +788,20 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
             type="button"
             onClick={() => setSingleLightboxOpen(true)}
             aria-label={`View full photo by ${post.authorName}`}
-            className="block w-full overflow-hidden rounded-xl bg-black/5 dark:bg-black/30 cursor-pointer group"
+            className="relative flex items-center justify-center w-full overflow-hidden rounded-xl bg-slate-950 cursor-pointer"
           >
+            <img
+              src={safeMedia}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover blur-2xl opacity-30 scale-110 pointer-events-none"
+            />
             <img
               src={safeMedia}
               alt={post.caption ? post.caption.slice(0, 80) : `Photo by ${post.authorName}`}
               loading="lazy"
               referrerPolicy="no-referrer"
-              className="w-full max-h-[460px] object-cover transition-transform duration-300 group-hover:scale-[1.01]"
+              className="relative z-[1] w-full h-auto max-h-[520px] object-contain"
             />
           </button>
         </div>
@@ -878,6 +982,9 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
                           >
                             {comment.authorName}
                           </button>
+                          {verifiedBadges?.has(comment.ownerId) && (
+                            <VerifiedBadge badge={verifiedBadges.get(comment.ownerId)} size="xs" />
+                          )}
                           {comment.replyToName && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 truncate">
                               <CornerDownRight className="w-2.5 h-2.5 shrink-0" />
@@ -943,6 +1050,7 @@ export const CommunityPostCard: React.FC<CommunityPostCardProps> = ({
               value={commentText}
               onChange={setCommentText}
               allProfiles={allProfiles}
+              verifiedBadges={verifiedBadges}
               myUid={myProfile.uid}
               followingIds={followingIds}
               followerIds={followerIds}

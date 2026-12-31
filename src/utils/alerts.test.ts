@@ -89,8 +89,17 @@ test('evaluateWorkspaceAlerts flags FX target hit, overdue/soon bills, and budge
   // Respects disabled preferences
   const none = evaluateWorkspaceAlerts(
     state,
-    { fxEnabled: false, billsEnabled: false, budgetEnabled: false, corridorEnabled: false },
+    {
+      fxEnabled: false,
+      billsEnabled: false,
+      budgetEnabled: false,
+      corridorEnabled: false,
+      soundAndHapticsEnabled: false,
+      nativeForegroundOnly: true,
+    },
     '2026-12-20'
   );
   assert.equal(none.length, 0);
+  assert.equal(DEFAULT_NOTIFICATION_PREFS.nativeForegroundOnly, true);
+  assert.equal(DEFAULT_NOTIFICATION_PREFS.soundAndHapticsEnabled, true);
 });

@@ -27,9 +27,13 @@ import {
   Music,
   Paperclip,
   Pencil,
+  Phone,
+  PhoneIncoming,
+  PhoneOff,
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Smile,
@@ -39,6 +43,7 @@ import {
   UserCircle2,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import type {
@@ -66,6 +71,7 @@ import {
   editChatMessage,
   editGroupForumMessage,
   ensureMySocialProfile,
+  fetchLatestSocialPosts,
   fetchProfileSocialCounts,
   followUser,
   leaveGroupForum,
@@ -176,6 +182,21 @@ import {
 } from './CommunityFollowersModal';
 import { SocialNotificationsPanel } from './SocialNotificationsPanel';
 import { CommunityFriendsPanel } from './CommunityFriendsPanel';
+import { VerifiedBadge } from './VerifiedBadge';
+import { CommunityPromoStrip } from './CommunityPromoStrip';
+import { subscribeVerifiedBadges } from '../lib/adminStore';
+import { CommunityCallModal, type ActiveCallLaunch } from './CommunityCallModal';
+import {
+  CommunityGroupCallModal,
+  type ActiveGroupCallLaunch,
+} from './CommunityGroupCallModal';
+import { endOrDeclineDirectCall } from '../lib/socialCallStore';
+import {
+  computePullDistance,
+  hasReachedRefreshThreshold,
+  PULL_REFRESH_TRIGGER_PX,
+  shouldActivatePullToRefresh,
+} from '../utils/pullToRefresh';
 
 type CommunitySubTab = 'feed' | 'wall' | 'friends' | 'messages' | 'notifications';
 type MessageListFilter = 'all' | 'unread' | 'forums';
@@ -196,12 +217,14 @@ interface CommunityViewProps {
     title: string;
     body: string;
     tone: AlertTone;
+    category?: string;
+    actionLabel?: string;
     onOpen?: () => void;
   }) => void;
   onExit: () => void;
   onUnreadChange?: (count: number) => void;
   onToast: (message: string) => void;
-  onRequestGoogleSignIn: () => void;
+  onRequestServerSignIn: () => void;
 }
 
 export const CommunityView: React.FC<CommunityViewProps> = ({
@@ -215,7 +238,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   onExit,
   onUnreadChange,
   onToast,
-  onRequestGoogleSignIn,
+  onRequestServerSignIn,
 }) => {
   const [subTab, setSubTab] = useState<CommunitySubTab>(() =>
     initialRoute?.convId || initialRoute?.forumId
@@ -233,6 +256,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   const [allProfiles, setAllProfiles] = useState<SocialProfile[]>([]);
   const [followingIds, setFollowingIds] = useState<Set<string>>(() => new Set());
   const [followerIds, setFollowerIds] = useState<Set<string>>(() => new Set());
+  const [verifiedBadges, setVerifiedBadges] = useState<
+    Map<string, import('../types').VerifiedBadge>
+  >(() => new Map());
   const [followBusyUid, setFollowBusyUid] = useState<string | null>(null);
   const [peopleFilter, setPeopleFilter] = useState<PeopleFilter>('discover');
   const [peopleQuery, setPeopleQuery] = useState('');
@@ -248,6 +274,12 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   // Posts, Reels & 24h Daylife
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [myDaylifePosts, setMyDaylifePosts] = useState<SocialPost[]>([]);
+  const [feedRefreshing, setFeedRefreshing] = useState(false);
+  const [newFeedNoticeCount, setNewFeedNoticeCount] = useState(0);
+  const latestFeedPostIdRef = useRef<string | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const pullDistanceRef = useRef(0);
+  const pullTouchStartRef = useRef<{ x: number; y: number; startScrollTop: number } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [feedStreamMode, setFeedStreamMode] = useState<'posts' | 'reels'>('posts');
   const [composerMode, setComposerMode] = useState<SocialPostKind>('post');
@@ -327,12 +359,17 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Camera, Song picker, Daylife viewer & Report modals
+  // Camera, Song picker, Daylife viewer, Calls & Report modals
   const [cameraTarget, setCameraTarget] = useState<'feed-post' | 'chat' | null>(null);
   const [cameraInitialLayout, setCameraInitialLayout] = useState(false);
   const [songPickerOpen, setSongPickerOpen] = useState(false);
   const [daylifeViewerPostId, setDaylifeViewerPostId] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<SocialReportTarget | null>(null);
+  const [activeCallLaunch, setActiveCallLaunch] = useState<ActiveCallLaunch | null>(null);
+  const [activeGroupCallLaunch, setActiveGroupCallLaunch] =
+    useState<ActiveGroupCallLaunch | null>(null);
+  const [dismissedCallId, setDismissedCallId] = useState<string | null>(null);
+  const seenGroupCallIdsRef = useRef<Set<string> | null>(null);
   const daylifeQuickCreateRef = useRef(false);
 
   // Notifications, @mentions routing & directory follower counts
@@ -377,9 +414,18 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   }, [initialRoute]);
 
   const myUid = user?.uid ?? '';
-  const isVerifiedGoogleOrPhone = Boolean(
-    user && (user.emailVerified || Boolean(user.phoneNumber))
-  );
+  const isVerifiedGoogleOrPhone = Boolean(user && user.uid);
+
+  // Subscribe to administrator-managed customizable verified badges
+  useEffect(() => {
+    if (!user || !isVerifiedGoogleOrPhone) {
+      setVerifiedBadges(new Map());
+      return;
+    }
+    return subscribeVerifiedBadges((badgeMap) => {
+      setVerifiedBadges(badgeMap);
+    });
+  }, [user, isVerifiedGoogleOrPhone]);
 
   // Bootstrap social profile & directory when signed in
   useEffect(() => {
@@ -433,7 +479,21 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       setFollowerIds(edges.followers);
     });
     const unsubPosts = subscribeSocialPosts((nextPosts) => {
-      setPosts(nextPosts);
+      const sorted = nextPosts.slice().sort((a, b) => b.createdAtMs - a.createdAtMs);
+      const newestId = sorted[0]?.id ?? null;
+      if (
+        latestFeedPostIdRef.current &&
+        newestId &&
+        newestId !== latestFeedPostIdRef.current &&
+        typeof window !== 'undefined' &&
+        window.scrollY > 240
+      ) {
+        setNewFeedNoticeCount((prev) => prev + 1);
+      }
+      if (newestId) {
+        latestFeedPostIdRef.current = newestId;
+      }
+      setPosts(sorted);
     });
     const unsubMyDaylife = subscribeMyDaylifePosts(user.uid, (nextDaylife) => {
       setMyDaylifePosts(nextDaylife);
@@ -721,6 +781,43 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     }
   }, [user, onToast]);
 
+  const refreshFeed = useCallback(
+    async (interactive = true) => {
+      if (!user || feedRefreshing) return;
+      setFeedRefreshing(true);
+      try {
+        const [latestPosts, directory] = await Promise.all([
+          fetchLatestSocialPosts(60),
+          listSocialProfiles(60).catch(() => null),
+        ]);
+        const sorted = latestPosts.slice().sort((a, b) => b.createdAtMs - a.createdAtMs);
+        if (sorted.length > 0 || latestPosts.length === 0) {
+          setPosts(sorted);
+          if (sorted[0]?.id) {
+            latestFeedPostIdRef.current = sorted[0].id;
+          }
+        }
+        if (directory) {
+          setAllProfiles(directory);
+        }
+        setNewFeedNoticeCount(0);
+        if (interactive) {
+          if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+          onToast('Corridor Circle feed refreshed.');
+        }
+      } catch {
+        if (interactive) {
+          onToast('Could not refresh feed right now.');
+        }
+      } finally {
+        setFeedRefreshing(false);
+      }
+    },
+    [user, feedRefreshing, onToast]
+  );
+
   const selectSubTab = useCallback(
     (nextTab: CommunitySubTab, explicitDirection?: 'next' | 'prev') => {
       if (explicitDirection) {
@@ -739,9 +836,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       setSubTab(nextTab);
       if (nextTab === 'friends') {
         void refreshDirectory();
+      } else if (nextTab === 'feed') {
+        void refreshFeed(false);
       }
     },
-    [subTab, refreshDirectory]
+    [subTab, refreshDirectory, refreshFeed]
   );
 
   const handleMarkAllNotificationsRead = useCallback(() => {
@@ -866,6 +965,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
       title: first.title,
       body: first.body,
       tone,
+      category:
+        first.kind === 'friend_request'
+          ? 'Friends'
+          : first.kind === 'mention'
+            ? 'Mentions'
+            : first.kind === 'message'
+              ? 'Messages'
+              : 'Corridor Circle',
+      actionLabel: 'Open',
       onOpen: () => handleOpenNotification(first),
     });
 
@@ -886,6 +994,69 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     activeForumId,
     onCorridorHeadsUp,
     handleOpenNotification,
+  ]);
+
+  // Real-time Group Forum live voice/video call alert banner (native heads-up without popup spam on mount)
+  useEffect(() => {
+    if (!myProfile || !myUid) {
+      seenGroupCallIdsRef.current = null;
+      return;
+    }
+
+    const activeForumsWithCall = groupForums.filter(
+      (f) => f.activeCallStatus === 'active' && Boolean(f.activeCallId)
+    );
+
+    if (!seenGroupCallIdsRef.current) {
+      seenGroupCallIdsRef.current = new Set(
+        activeForumsWithCall.map((f) => f.activeCallId!).filter(Boolean)
+      );
+      return;
+    }
+
+    for (const forum of activeForumsWithCall) {
+      const cid = forum.activeCallId;
+      if (!cid || seenGroupCallIdsRef.current.has(cid)) continue;
+      seenGroupCallIdsRef.current.add(cid);
+
+      if (forum.activeCallBy === myUid) continue;
+      if (activeGroupCallLaunch || activeCallLaunch) continue;
+      if (!corridorNotificationsEnabled) continue;
+
+      const mode: 'audio' | 'video' = forum.activeCallMode === 'video' ? 'video' : 'audio';
+      const callerLabel = forum.activeCallByName || 'A member';
+      const title = `${forum.name} · Group ${mode === 'video' ? 'Video' : 'Voice'} Call`;
+      const body = `${callerLabel} started a live ${mode === 'video' ? 'video' : 'voice'} call.`;
+
+      onCorridorHeadsUp?.({
+        title,
+        body,
+        tone: 'emerald',
+        category: 'Group Call',
+        actionLabel: 'Join Call',
+        onOpen: () => {
+          mediaCoordinator.pauseAll();
+          setActiveConvId(null);
+          setActiveForumId(forum.id);
+          setSubTab('messages');
+          setActiveGroupCallLaunch({ forum, mode });
+        },
+      });
+
+      if (notifPermission === 'granted') {
+        void showSystemNotification(title, body, `group-call-${cid}`);
+      }
+      break;
+    }
+  }, [
+    groupForums,
+    myProfile,
+    myUid,
+    activeGroupCallLaunch,
+    activeCallLaunch,
+    corridorNotificationsEnabled,
+    notifPermission,
+    onCorridorHeadsUp,
   ]);
 
   const handleToggleFollow = async (targetUid: string) => {
@@ -1833,8 +2004,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           />
                           <div className="flex-1 min-w-0">
                             <div className="flex items-start justify-between gap-2">
-                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                                {item.title}
+                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug flex flex-wrap items-center gap-1">
+                                <span>{item.title}</span>
+                                {verifiedBadges.has(item.actorUid) && (
+                                  <VerifiedBadge badge={verifiedBadges.get(item.actorUid)} size="xs" displayStyle="icon" />
+                                )}
                               </p>
                               <span className="text-[10px] text-slate-400 shrink-0">
                                 {formatRelativeSocialTime(item.createdAtMs)}
@@ -1961,7 +2135,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       Your own cover, portrait &amp; board
                     </h2>
                     <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Sign in with a verified Google account to join Corridor Circle, style your board, send friend requests, track friends&rsquo; likes, comments &amp; @mentions, share Daylife reels, and chat 1:1 or in Group Forums. Your private budget, balances, email, and phone always stay hidden.
+                      Sign in with a Laptop Database Server account to join Corridor Circle, style your board, send friend requests, track friends&rsquo; likes, comments &amp; @mentions, share Daylife reels, and chat 1:1 or in Group Forums. Your private budget, balances, email, and phone always stay hidden.
                     </p>
                   </div>
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -1970,11 +2144,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={onRequestGoogleSignIn}
+                      onClick={onRequestServerSignIn}
                       className="bl-accent-btn inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-semibold cursor-pointer active:scale-95 transition-transform"
                     >
                       <Sparkles className="w-4 h-4" />
-                      <span>Sign in with Google</span>
+                      <span>Sign in to Laptop Server</span>
                     </button>
                     <button
                       type="button"
@@ -2038,16 +2212,85 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           const target = e.target as HTMLElement | null;
           if (
             target?.closest(
-              '.daylife-strip, .overflow-x-auto, input, textarea, select, video, audio, [role="slider"]'
+              'input, textarea, select, video, audio, [role="slider"], [role="dialog"], [role="alertdialog"]'
             )
           ) {
             swipeTouchStartRef.current = null;
+            pullTouchStartRef.current = null;
             return;
           }
           const t = e.touches[0];
-          if (t) swipeTouchStartRef.current = { x: t.clientX, y: t.clientY };
+          if (!t) return;
+          const startScrollTop =
+            typeof window !== 'undefined'
+              ? Math.max(window.scrollY || 0, document.documentElement?.scrollTop || 0)
+              : 0;
+          if (subTab === 'feed' && !feedRefreshing && startScrollTop <= 2) {
+            pullTouchStartRef.current = { x: t.clientX, y: t.clientY, startScrollTop };
+            pullDistanceRef.current = 0;
+          } else {
+            pullTouchStartRef.current = null;
+          }
+          if (target?.closest('.daylife-strip, .overflow-x-auto')) {
+            swipeTouchStartRef.current = null;
+            return;
+          }
+          swipeTouchStartRef.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchMove={(e) => {
+          const pullStart = pullTouchStartRef.current;
+          if (!pullStart || viewingProfile || subTab !== 'feed' || feedRefreshing) return;
+          const t = e.touches[0];
+          if (!t) return;
+          const dx = t.clientX - pullStart.x;
+          const dy = t.clientY - pullStart.y;
+          const scrollTop =
+            typeof window !== 'undefined'
+              ? Math.max(window.scrollY || 0, document.documentElement?.scrollTop || 0)
+              : 0;
+          if (Math.abs(dx) > 16 && Math.abs(dx) >= Math.abs(dy)) {
+            pullTouchStartRef.current = null;
+            if (pullDistanceRef.current !== 0) {
+              pullDistanceRef.current = 0;
+              setPullDistance(0);
+            }
+            return;
+          }
+          if (
+            shouldActivatePullToRefresh({
+              deltaX: dx,
+              deltaY: dy,
+              scrollTop: Math.max(pullStart.startScrollTop, scrollTop),
+              isRefreshing: feedRefreshing,
+              isEligibleContext: !viewingProfile && subTab === 'feed',
+            })
+          ) {
+            swipeTouchStartRef.current = null;
+            const nextPull = computePullDistance(dy);
+            pullDistanceRef.current = nextPull;
+            setPullDistance(nextPull);
+          } else if (pullDistanceRef.current > 0 && dy <= 10) {
+            pullDistanceRef.current = 0;
+            setPullDistance(0);
+          }
         }}
         onTouchEnd={(e) => {
+          const activePull = pullDistanceRef.current;
+          pullTouchStartRef.current = null;
+          if (activePull !== 0) {
+            pullDistanceRef.current = 0;
+            setPullDistance(0);
+          }
+          if (
+            subTab === 'feed' &&
+            !viewingProfile &&
+            !feedRefreshing &&
+            hasReachedRefreshThreshold(activePull)
+          ) {
+            swipeTouchStartRef.current = null;
+            void refreshFeed(true);
+            return;
+          }
           const start = swipeTouchStartRef.current;
           swipeTouchStartRef.current = null;
           if (!start || viewingProfile || fullscreenMobileChat) return;
@@ -2056,6 +2299,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           const swipe = getCommunitySwipeTarget(subTab, t.clientX - start.x, t.clientY - start.y);
           if (swipe) {
             selectSubTab(swipe.target, swipe.direction);
+          }
+        }}
+        onTouchCancel={() => {
+          pullTouchStartRef.current = null;
+          if (pullDistanceRef.current !== 0) {
+            pullDistanceRef.current = 0;
+            setPullDistance(0);
           }
         }}
         className={`flex-1 w-full mx-auto overflow-x-clip ${
@@ -2173,6 +2423,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           allProfiles={allProfiles}
           followingIds={followingIds}
           followerIds={followerIds}
+          verifiedBadges={verifiedBadges}
           followBusy={followBusyUid === viewingProfile.uid}
           followBusyUid={followBusyUid}
           focusPostId={focusPostId}
@@ -2200,6 +2451,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           allProfiles={allProfiles}
           followingIds={followingIds}
           followerIds={followerIds}
+          verifiedBadges={verifiedBadges}
           followBusy={false}
           followBusyUid={followBusyUid}
           focusPostId={focusPostId}
@@ -2216,12 +2468,64 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
       {/* ============================ FEED TAB (CORRIDOR CIRCLE EDITORIAL GRID) ============================ */}
       {!viewingProfile && subTab === 'feed' && (
-        <div className="grid lg:grid-cols-[minmax(0,1fr)_295px] gap-6 items-start">
-          <div className="min-w-0 space-y-4">
+        <>
+          {/* Swipe-Down Pull-to-Refresh Indicator */}
+          <div
+            data-testid="feed-pull-indicator"
+            aria-live="polite"
+            className="overflow-hidden flex items-center justify-center"
+            style={{
+              height: feedRefreshing ? 44 : pullDistance > 0 ? Math.max(28, pullDistance) : 0,
+              opacity: feedRefreshing || pullDistance > 6 ? 1 : 0,
+              transition:
+                pullDistance > 0 && !feedRefreshing
+                  ? 'none'
+                  : 'height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
+            }}
+          >
+            <div
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-sm border transition-colors ${
+                feedRefreshing || hasReachedRefreshThreshold(pullDistance)
+                  ? 'bg-gradient-to-r from-rose-500/15 via-orange-500/15 to-amber-500/15 border-orange-500/40 text-orange-600 dark:text-amber-300'
+                  : 'bl-card border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  feedRefreshing ? 'animate-spin text-orange-500' : 'text-orange-500'
+                }`}
+                style={
+                  !feedRefreshing
+                    ? {
+                        transform: `rotate(${Math.min(
+                          180,
+                          Math.round((pullDistance / PULL_REFRESH_TRIGGER_PX) * 180)
+                        )}deg)`,
+                      }
+                    : undefined
+                }
+              />
+              <span>
+                {feedRefreshing
+                  ? 'Refreshing latest posts…'
+                  : hasReachedRefreshThreshold(pullDistance)
+                    ? 'Release to refresh'
+                    : 'Pull down to refresh'}
+              </span>
+            </div>
+          </div>
+
+          <div
+            className={`grid lg:grid-cols-[minmax(0,1fr)_295px] gap-6 items-start ${
+              feedRefreshing || pullDistance > 0 ? '' : '!mt-0'
+            }`}
+          >
+            <div className="min-w-0 space-y-4">
           {/* Daylife (24h Ephemeral Stories — separate from Feed & Board) */}
           <CommunityDaylifeStrip
             myProfile={myProfile}
             groups={daylifeGroups}
+            verifiedBadges={verifiedBadges}
             totalCount={daylifePosts.length}
             onCreateDaylife={handleLaunchCreateDaylife}
             onSelectDaylife={(postId) => setDaylifeViewerPostId(postId)}
@@ -2308,6 +2612,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   value={caption}
                   onChange={setCaption}
                   allProfiles={allProfiles}
+                  verifiedBadges={verifiedBadges}
                   myUid={myProfile.uid}
                   followingIds={followingIds}
                   followerIds={followerIds}
@@ -2847,12 +3152,39 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   <span>Reels{visibleReels.length > 0 ? ` · ${visibleReels.length}` : ''}</span>
                 </button>
               </div>
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hidden sm:inline">
-                {feedStreamMode === 'reels'
-                  ? 'Short reels · Separate from Daylife 24h & Posts'
-                  : 'Feed & Board dispatches · Separate from Reels & Daylife'}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hidden sm:inline">
+                  {feedStreamMode === 'reels'
+                    ? 'Short reels · Separate from Daylife 24h & Posts'
+                    : 'Feed & Board dispatches · Separate from Reels & Daylife'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="refresh-feed-btn"
+                  onClick={() => void refreshFeed(true)}
+                  disabled={feedRefreshing}
+                  aria-label="Refresh Corridor Circle feed"
+                  title="Refresh feed for newest posts"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bl-card text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-orange-600 dark:hover:text-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-orange-500 ${feedRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{feedRefreshing ? 'Refreshing…' : 'Refresh'}</span>
+                </button>
+              </div>
             </div>
+
+            {newFeedNoticeCount > 0 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void refreshFeed(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 text-white text-xs font-bold shadow-lg cursor-pointer active:scale-95 transition-transform"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>New posts arrived · Tap to view latest</span>
+                </button>
+              </div>
+            )}
 
             <div
               data-testid="feed-filter-bar"
@@ -2946,6 +3278,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
             }
             return (
               <div className="space-y-4">
+                <CommunityPromoStrip placement="community" />
                 {activeStream.map((post) => (
                   <CommunityPostCard
                     key={post.id}
@@ -2955,6 +3288,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                     allProfiles={allProfiles}
                     followingIds={followingIds}
                     followerIds={followerIds}
+                    verifiedBadges={verifiedBadges}
                     highlighted={focusPostId === post.id}
                     autoOpenComments={focusPostId === post.id && focusExpandComments}
                     onMessageAuthor={(uid, fallback) => void handleOpenMessage(uid, fallback)}
@@ -2982,8 +3316,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                     size="sm"
                   />
                   <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-slate-900 dark:text-slate-50 truncate">
-                      {myProfile.displayName}
+                    <p className="text-xs font-extrabold text-slate-900 dark:text-slate-50 truncate flex items-center gap-1">
+                      <span className="truncate">{myProfile.displayName}</span>
+                      {verifiedBadges.has(myProfile.uid) && (
+                        <VerifiedBadge badge={verifiedBadges.get(myProfile.uid)} size="xs" />
+                      )}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {myProfile.username ? `@${myProfile.username}` : 'Circle Pass'}
@@ -3069,8 +3406,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           className="shrink-0 mt-0.5"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug line-clamp-2">
-                            {item.title}
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug flex flex-wrap items-center gap-1">
+                            <span className="line-clamp-2">{item.title}</span>
+                            {verifiedBadges.has(item.actorUid) && (
+                              <VerifiedBadge badge={verifiedBadges.get(item.actorUid)} size="xs" displayStyle="icon" />
+                            )}
                           </p>
                           <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {item.body}
@@ -3138,6 +3478,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
             </div>
           </aside>
         </div>
+        </>
       )}
 
       {/* =========================== FRIENDS TAB =========================== */}
@@ -3151,6 +3492,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           incomingRequestCount={incomingRequestCount}
           visibleProfiles={visibleProfiles}
           profileSocialCounts={profileSocialCounts}
+          verifiedBadges={verifiedBadges}
           followBusyUid={followBusyUid}
           profileEditorOpen={profileEditorOpen}
           setProfileEditorOpen={setProfileEditorOpen}
@@ -3349,6 +3691,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                   {forum.name}
                                 </p>
                                 <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
+                                  {forum.activeCallStatus === 'active' && forum.activeCallId && (
+                                    <span
+                                      aria-label="Live Group Call"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold leading-none"
+                                    >
+                                      <Video className="w-2.5 h-2.5" />
+                                      Live
+                                    </span>
+                                  )}
                                   {unread && (
                                     <span
                                       aria-label="Unread Group Forum message"
@@ -3361,7 +3712,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                 </span>
                               </div>
                               <p className={`text-xs truncate mt-0.5 ${unread ? 'font-semibold text-slate-800 dark:text-slate-200' : 'text-slate-500 dark:text-slate-400'}`}>
-                                {forum.lastMessage || `${forum.memberIds.length} members · Group Forum`}
+                                {forum.activeCallStatus === 'active' && forum.activeCallId
+                                  ? `${forum.activeCallMode === 'video' ? 'Video' : 'Voice'} call in progress · Tap to join`
+                                  : forum.lastMessage || `${forum.memberIds.length} members · Group Forum`}
                               </p>
                             </div>
                           </button>
@@ -3398,8 +3751,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <p className={`text-sm truncate ${unread ? 'font-extrabold text-slate-900 dark:text-white' : 'font-semibold text-slate-900 dark:text-slate-100'}`}>
-                                {other.displayName}
+                              <p className={`text-sm truncate flex items-center gap-1 ${unread ? 'font-extrabold text-slate-900 dark:text-white' : 'font-semibold text-slate-900 dark:text-slate-100'}`}>
+                                <span className="truncate">{other.displayName}</span>
+                                {verifiedBadges.has(other.uid) && (
+                                  <VerifiedBadge badge={verifiedBadges.get(other.uid)} size="xs" />
+                                )}
                               </p>
                               <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
                                 {ghost.isGhosted && (
@@ -3492,6 +3848,52 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           </div>
                           <button
                             type="button"
+                            disabled={Boolean(activeCallLaunch || activeGroupCallLaunch)}
+                            onClick={() => {
+                              mediaCoordinator.pauseAll();
+                              setActiveGroupCallLaunch({
+                                forum: activeForum,
+                                mode:
+                                  activeForum.activeCallStatus === 'active' &&
+                                  activeForum.activeCallMode === 'video'
+                                    ? 'video'
+                                    : 'audio',
+                              });
+                            }}
+                            aria-label="Start or join Group Forum voice call"
+                            title={
+                              activeForum.activeCallStatus === 'active'
+                                ? 'Join active Group Call'
+                                : 'Start Group Voice Call'
+                            }
+                            data-testid="forum-voice-call-btn"
+                            className="p-2 rounded-xl text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Phone className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(activeCallLaunch || activeGroupCallLaunch)}
+                            onClick={() => {
+                              mediaCoordinator.pauseAll();
+                              setActiveGroupCallLaunch({
+                                forum: activeForum,
+                                mode: 'video',
+                              });
+                            }}
+                            aria-label="Start or join Group Forum video call"
+                            title={
+                              activeForum.activeCallStatus === 'active'
+                                ? 'Join active Group Video Call'
+                                : 'Start Group Video Call'
+                            }
+                            data-testid="forum-video-call-btn"
+                            className="p-2 rounded-xl text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-500/10 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Video className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setForumDrawerOpen((prev) => !prev)}
                             aria-label="Group Forum info, members, themes, and files"
                             aria-expanded={forumDrawerOpen}
@@ -3505,6 +3907,43 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                             <Info className="w-4 h-4" />
                           </button>
                         </div>
+
+                        {/* Active Group Forum Call Join Bar */}
+                        {activeForum.activeCallStatus === 'active' &&
+                          activeForum.activeCallId &&
+                          !activeGroupCallLaunch && (
+                            <div
+                              data-testid="forum-active-call-bar"
+                              className="px-4 py-2 border-b border-emerald-500/25 bg-emerald-500/12 flex items-center justify-between gap-2.5 shrink-0"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                                <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                                  {activeForum.activeCallByName || 'A member'} is in a{' '}
+                                  {activeForum.activeCallMode === 'video' ? 'video' : 'voice'} call
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  mediaCoordinator.pauseAll();
+                                  setActiveGroupCallLaunch({
+                                    forum: activeForum,
+                                    mode:
+                                      activeForum.activeCallMode === 'video' ? 'video' : 'audio',
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                              >
+                                {activeForum.activeCallMode === 'video' ? (
+                                  <Video className="w-3 h-3" />
+                                ) : (
+                                  <Phone className="w-3 h-3" />
+                                )}
+                                <span>Join Call</span>
+                              </button>
+                            </div>
+                          )}
 
                         {/* Group Forum Pinned Message Banner */}
                         {hasPin && activeForum.pinnedMessageId && (
@@ -3576,8 +4015,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                                         avatarPreset={msg.senderPreset}
                                         size="xs"
                                       />
-                                      <span className={`text-[11px] font-semibold ${theme.timestampClass}`}>
-                                        {msg.senderName}
+                                      <span className={`text-[11px] font-semibold inline-flex items-center gap-1 ${theme.timestampClass}`}>
+                                        <span>{msg.senderName}</span>
+                                        {verifiedBadges.has(msg.ownerId) && (
+                                          <VerifiedBadge badge={verifiedBadges.get(msg.ownerId)} size="xs" />
+                                        )}
                                       </span>
                                     </div>
                                   )}
@@ -3974,6 +4416,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         forum={activeForum}
                         messages={forumMessages}
                         allProfiles={allProfiles}
+                        verifiedBadges={verifiedBadges}
                         myUid={myProfile.uid}
                         onClose={() => setForumDrawerOpen(false)}
                         onChangeTheme={async (nextTheme) => {
@@ -4038,8 +4481,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {other.displayName}
+                              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1">
+                                <span className="truncate">{other.displayName}</span>
+                                {verifiedBadges.has(other.uid) && (
+                                  <VerifiedBadge badge={verifiedBadges.get(other.uid)} size="xs" />
+                                )}
                               </p>
                               {ghostState.isGhosted && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
@@ -4055,6 +4501,48 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                               Private 1:1 chat
                             </p>
                           </div>
+                          <button
+                            type="button"
+                            disabled={ghostState.isGhosted || Boolean(activeCallLaunch)}
+                            onClick={() => {
+                              mediaCoordinator.pauseAll();
+                              setActiveCallLaunch({
+                                conv: activeConversation,
+                                peerName: other.displayName,
+                                peerPhotoUrl: other.photoUrl,
+                                peerPreset: other.avatarPreset,
+                                peerUid: other.uid,
+                                mode: 'audio',
+                                role: 'caller',
+                              });
+                            }}
+                            aria-label={`Start voice call with ${other.displayName}`}
+                            title={ghostState.isGhosted ? 'Calls disabled while ghosted' : 'Voice call'}
+                            className="p-2 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/12 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Phone className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={ghostState.isGhosted || Boolean(activeCallLaunch)}
+                            onClick={() => {
+                              mediaCoordinator.pauseAll();
+                              setActiveCallLaunch({
+                                conv: activeConversation,
+                                peerName: other.displayName,
+                                peerPhotoUrl: other.photoUrl,
+                                peerPreset: other.avatarPreset,
+                                peerUid: other.uid,
+                                mode: 'video',
+                                role: 'caller',
+                              });
+                            }}
+                            aria-label={`Start video call with ${other.displayName}`}
+                            title={ghostState.isGhosted ? 'Calls disabled while ghosted' : 'Video call'}
+                            className="p-2 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-500/12 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Video className="w-4 h-4" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setChatDrawerOpen((prev) => !prev)}
@@ -4578,6 +5066,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         messages={messages}
                         myUid={myProfile.uid}
                         myDisplayName={myProfile.displayName}
+                        verifiedBadges={verifiedBadges}
                         onClose={() => setChatDrawerOpen(false)}
                         onChangeTheme={handleChangeChatTheme}
                         onSaveNicknames={handleSaveChatNicknames}
@@ -4608,6 +5097,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           <SocialNotificationsPanel
             items={notifications}
             unreadCount={unreadNotificationCount}
+            verifiedBadges={verifiedBadges}
             followBusyUid={followBusyUid}
             notifPermission={notifPermission}
             onRequestNotifications={onRequestNotifications}
@@ -4696,6 +5186,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         open={createForumOpen}
         myUid={myProfile.uid}
         allProfiles={allProfiles}
+        verifiedBadges={verifiedBadges}
         followingIds={followingIds}
         followerIds={followerIds}
         onCreate={handleCreateGroupForum}
@@ -4716,7 +5207,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
           if (target === 'chat') {
             void handleChatMediaPick(file);
           } else if (target === 'feed-post') {
-            if (file.name.startsWith('layout-')) {
+            if (file.type.startsWith('video/') || file.name.startsWith('layout-')) {
               void handlePostMediaPick(file);
             } else {
               void handlePostPhotosPick([file]);
@@ -4748,6 +5239,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         items={daylifePosts}
         initialPostId={daylifeViewerPostId}
         myProfile={myProfile}
+        verifiedBadges={verifiedBadges}
         onClose={() => setDaylifeViewerPostId(null)}
         onOpenProfile={handleOpenProfile}
         onToast={onToast}
@@ -4770,11 +5262,109 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         myFollowingIds={followingIds}
         myFollowerIds={followerIds}
         allProfiles={allProfiles}
+        verifiedBadges={verifiedBadges}
         followBusyUid={followBusyUid}
         onToggleFollow={(uid) => void handleToggleFollow(uid)}
         onMessage={(uid, fallback) => void handleOpenMessage(uid, fallback)}
         onOpenProfile={handleOpenProfile}
         onClose={() => setDirectoryConnectionsModal(null)}
+      />
+
+      {/* Incoming 1:1 Voice / Video Call Banner */}
+      {(() => {
+        if (activeCallLaunch) return null;
+        const incomingConv = conversations.find((c) => {
+          if (!c.activeCallId || c.activeCallStatus !== 'ringing') return false;
+          if (!c.activeCallBy || c.activeCallBy === myProfile.uid) return false;
+          if (c.activeCallId === dismissedCallId) return false;
+          return !getConversationGhostState(c, myProfile.uid).isGhosted;
+        });
+        if (!incomingConv || !incomingConv.activeCallId) return null;
+        const peer = getOtherParticipant(incomingConv, myProfile.uid);
+        const callMode = incomingConv.activeCallMode === 'video' ? 'video' : 'audio';
+        const callId = incomingConv.activeCallId;
+        return (
+          <div
+            role="alertdialog"
+            aria-label={`Incoming ${callMode} call from ${peer.displayName}`}
+            data-testid="incoming-call-banner"
+            className="fixed top-4 inset-x-3 sm:inset-x-auto sm:right-5 sm:w-96 z-[65] rounded-2xl bg-slate-900 text-white border border-emerald-400/40 shadow-2xl p-3.5 flex items-center gap-3"
+          >
+            <UserAvatar
+              photoUrl={peer.photoUrl}
+              displayName={peer.displayName}
+              avatarPreset={peer.avatarPreset}
+              size="sm"
+              className="ring-2 ring-emerald-400/50 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-extrabold truncate">{peer.displayName}</p>
+              <p className="text-[11px] text-emerald-300 flex items-center gap-1">
+                {callMode === 'video' ? <Video className="w-3 h-3" /> : <PhoneIncoming className="w-3 h-3" />}
+                <span>Incoming {callMode === 'video' ? 'video' : 'voice'} call…</span>
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedCallId(callId);
+                  void endOrDeclineDirectCall({
+                    convId: incomingConv.id,
+                    callId,
+                    endedBy: myProfile.uid,
+                    nextStatus: 'declined',
+                    reason: 'declined',
+                  });
+                }}
+                aria-label="Decline incoming call"
+                className="p-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+              >
+                <PhoneOff className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  mediaCoordinator.pauseAll();
+                  setDismissedCallId(callId);
+                  setActiveForumId(null);
+                  setActiveConvId(incomingConv.id);
+                  setSubTab('messages');
+                  setActiveCallLaunch({
+                    conv: incomingConv,
+                    peerName: peer.displayName,
+                    peerPhotoUrl: peer.photoUrl,
+                    peerPreset: peer.avatarPreset,
+                    peerUid: peer.uid,
+                    mode: callMode,
+                    role: 'callee',
+                    incomingCallId: callId,
+                  });
+                }}
+                aria-label="Accept incoming call"
+                className="p-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer animate-pulse"
+              >
+                {callMode === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Active WebRTC 1:1 Voice / Video Call Modal */}
+      <CommunityCallModal
+        launch={activeCallLaunch}
+        myProfile={myProfile}
+        onClose={() => setActiveCallLaunch(null)}
+        onToast={onToast}
+      />
+
+      {/* Active WebRTC Multi-Member Group Forum Call Modal */}
+      <CommunityGroupCallModal
+        launch={activeGroupCallLaunch}
+        myProfile={myProfile}
+        onClose={() => setActiveGroupCallLaunch(null)}
+        onToast={onToast}
       />
 
       {/* Fullscreen Chat Photo Preview */}

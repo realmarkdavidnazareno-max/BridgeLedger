@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Loader2, Search, Users, X } from 'lucide-react';
-import type { SocialProfile } from '../types';
+import type { SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import { GROUP_FORUM_LIMITS, isMutualFriend } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CommunityGroupForumModalProps {
   open: boolean;
   myUid: string;
   allProfiles: ReadonlyArray<SocialProfile>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   followingIds: ReadonlySet<string>;
   followerIds: ReadonlySet<string>;
   onCreate: (input: { name: string; topic: string; memberIds: string[] }) => Promise<void>;
@@ -18,6 +20,7 @@ export const CommunityGroupForumModal: React.FC<CommunityGroupForumModalProps> =
   open,
   myUid,
   allProfiles,
+  verifiedBadges,
   followingIds,
   followerIds,
   onCreate,
@@ -228,6 +231,9 @@ export const CommunityGroupForumModal: React.FC<CommunityGroupForumModalProps> =
                                 <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                                   {member.displayName}
                                 </p>
+                                {verifiedBadges?.has(member.uid) && (
+                                  <VerifiedBadge badge={verifiedBadges.get(member.uid)} size="xs" />
+                                )}
                                 {friend && (
                                   <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
                                     Friend

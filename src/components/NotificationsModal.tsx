@@ -160,30 +160,41 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                   className="bl-accent-btn flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-semibold cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  Enable Alerts
+                  Enable Background Alerts
                 </button>
               )}
               <button
                 type="button"
+                data-testid="test-popup-notification-btn"
                 onClick={onSendTestNotification}
                 className={`${
                   !isGranted && !isDenied && !isUnsupported ? 'flex-none' : 'flex-1'
                 } inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
               >
                 <Send className="w-3.5 h-3.5" />
-                Test Pop-up
+                Preview Native Pop-up
               </button>
             </div>
           </div>
 
-          {/* Alert Category Toggles */}
+          {/* Native Experience & Alert Category Toggles */}
           <div className="space-y-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 px-1">
-              Alert Triggers
+              App Style &amp; Alert Triggers
             </h3>
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
               {(
                 [
+                  {
+                    key: 'nativeForegroundOnly',
+                    title: 'Native App Mode (Hide Chrome Pop-ups)',
+                    desc: 'Use sleek built-in app banners instead of browser Chrome pop-ups while using the app',
+                  },
+                  {
+                    key: 'soundAndHapticsEnabled',
+                    title: 'Notification Sound & Haptics',
+                    desc: 'Play a soft native chime and subtle vibration when a notification drops in',
+                  },
                   {
                     key: 'fxEnabled',
                     title: 'Target FX Rate Hit',
@@ -201,8 +212,8 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                   },
                   {
                     key: 'corridorEnabled',
-                    title: 'Corridor Circle Messages & Activity',
-                    desc: 'Pop up alerts when someone messages you — even when the app is closed',
+                    title: 'Corridor Circle Messages & Calls',
+                    desc: 'Heads-up alerts for messages, DMs, and live Group Forum calls',
                   },
                 ] as const
               ).map(({ key, title, desc }) => {

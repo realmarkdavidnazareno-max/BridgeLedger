@@ -107,33 +107,36 @@ export const TasksView: React.FC<TasksViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Summary Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bl-card rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Upcoming Taiwan Bills · NTD
+    <div className="space-y-3.5 sm:space-y-6">
+      {/* Compact Summary Metrics Strip (single slim row on phone) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
+        <div className="bl-card rounded-xl sm:rounded-2xl px-2.5 py-2 sm:p-5 min-w-0">
+          <p className="text-[10px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+            <span className="sm:hidden">TW Bills</span>
+            <span className="hidden sm:inline">Upcoming Taiwan Bills · NTD</span>
           </p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono-num text-slate-900 dark:text-slate-100">
+          <p className="mt-0.5 sm:mt-1.5 text-xs sm:text-2xl font-semibold font-mono-num text-slate-900 dark:text-slate-100 truncate">
             {formatCurrency(stats.pendingNtd, 'NTD')}
           </p>
         </div>
-        <div className="bl-card rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Upcoming Philippines Bills · PHP
+        <div className="bl-card rounded-xl sm:rounded-2xl px-2.5 py-2 sm:p-5 min-w-0">
+          <p className="text-[10px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+            <span className="sm:hidden">PH Bills</span>
+            <span className="hidden sm:inline">Upcoming Philippines Bills · PHP</span>
           </p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono-num text-emerald-600 dark:text-emerald-400">
+          <p className="mt-0.5 sm:mt-1.5 text-xs sm:text-2xl font-semibold font-mono-num text-emerald-600 dark:text-emerald-400 truncate">
             {formatCurrency(stats.pendingPhp, 'PHP')}
           </p>
         </div>
-        <div className="bl-card rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Checklist Progress
+        <div className="bl-card rounded-xl sm:rounded-2xl px-2.5 py-2 sm:p-5 min-w-0">
+          <p className="text-[10px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+            <span className="sm:hidden">Done</span>
+            <span className="hidden sm:inline">Checklist Progress</span>
           </p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono-num text-slate-900 dark:text-slate-100">
+          <p className="mt-0.5 sm:mt-1.5 text-xs sm:text-2xl font-semibold font-mono-num text-slate-900 dark:text-slate-100 truncate">
             {stats.completedCount} / {tasks.length}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {stats.pendingCount} pending reminder{stats.pendingCount === 1 ? '' : 's'}
           </p>
         </div>
@@ -141,9 +144,10 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
       {/* Add Bill / Task Form */}
       <form
+        data-tour="tasks-form"
         onSubmit={handleSubmit}
         noValidate
-        className="bl-card rounded-2xl p-5 space-y-4"
+        className="bl-card rounded-2xl p-3.5 sm:p-5 space-y-3 sm:space-y-4"
       >
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
           Add Daily Task or Bill Reminder
@@ -158,8 +162,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
-          <div className="lg:col-span-2">
+        <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-6 gap-2.5 sm:gap-3">
+          <div className="col-span-2 lg:col-span-2">
             <label htmlFor="task-title" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
               Task or Bill Name
             </label>

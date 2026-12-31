@@ -1,12 +1,51 @@
 import 'dotenv/config';
 import express from 'express';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import {
+  detectSpeechLocale,
+  resolveFreeVoice,
+  sanitizeTextForSsml,
+} from './src/utils/assistantVoice.ts';
+import { ADMIN_CONSOLE_EMAIL, laptopDb } from './server/laptopDb.ts';
+import {
+  isAuthorizedAdminUser,
+  isSameOriginBrowserRequest,
+  mountLaptopRoutes,
+  resolveAuthenticatedSessionUser,
+} from './server/laptopRoutes.ts';
+import {
+  buildStorageObservabilityReport,
+  loadStorageHistory,
+  purgeStaleChunkDirectories,
+  saveStorageHistory,
+  scanChunkDirectories,
+  scanDirectoryFiles,
+} from './server/storageObservability.ts';
+import {
+  buildCodeAnalyticsReport,
+  readAllowlistedSourceFile,
+} from './server/codeAnalytics.ts';
+import {
+  buildServerSystemReport,
+  buildWindowsLauncherScript,
+  checkDirectoryWritable,
+  detectCloudflaredBinary,
+  detectGitBinary,
+  extractTryCloudflareUrl,
+  isSafeGitDirectory,
+  parseGitPullSummary,
+  ServerTelemetryTracker,
+  type GitUpdateStatus,
+  type ServiceReadinessItem,
+  type TunnelStatus,
+} from './server/serverSystem.ts';
 
 const execFileAsync = promisify(execFile);
 import * as webPush from 'web-push';
@@ -210,7 +249,7 @@ function getAudioGeminiClient(): GoogleGenAI | null {
   return client;
 }
 
-const MAX_TTS_CACHE = 40;
+const MAX_TTS_CACHE = 100;
 const ttsAudioCache = new Map<string, { audioBase64: string; mimeType: string }>();
 
 function cleanTextForTts(raw: string): string {
@@ -224,101 +263,112 @@ function cleanTextForTts(raw: string): string {
     .replace(/([!?.,])\1+/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 480);
+    .slice(0, 560);
 }
 
-const HUMAN_MALE_VOICE_STYLE =
-  'A real, warm, friendly young man speaking casually to a close friend. Natural human rhythm, relaxed gentle tone, subtle smile in the voice, soft breathing pauses between sentences, expressive and lifelike — never robotic or like a newsreader.';
-
-// Pin one single voice model (gemini-3.8-flash-lite-tts, Charon) so Devey's voice never drifts mid-conversation.
-const DEVEY_TTS_MODEL = 'gemini-3.8-flash-lite-tts' as const;
-const DEVEY_TTS_VOICE = 'Charon' as const;
-
+/**
+ * Generates warm, gentle, sweet neural speech via free Microsoft Edge Read Aloud TTS
+ * (zero Gemini quota, zero API key required, fast MP3 output with in-memory caching).
+ */
 async function synthesizeDeveyVoice(
   rawText: string,
   lang: string | undefined,
-  timeoutMs = 12000
-): Promise<{ audioBase64: string; mimeType: string; cached: boolean; model?: string } | null> {
-  const audioAi = getAudioGeminiClient();
-  if (!audioAi) return null;
-
-  const cleanText = cleanTextForTts(rawText);
+  voiceId?: string,
+  timeoutMs = 10000
+): Promise<{ audioBase64: string; mimeType: string; cached: boolean; voice: string; voiceId: string } | null> {
+  const cleanText = sanitizeTextForSsml(cleanTextForTts(rawText));
   if (!cleanText) return null;
 
-  const speechLang = lang === 'zh-TW' ? 'zh-TW' : 'en-US';
-  const cacheKey = `${DEVEY_TTS_MODEL}|${DEVEY_TTS_VOICE}|${speechLang}|${cleanText}`;
+  const detectedLocale = detectSpeechLocale(cleanText, lang);
+  const picked =
+    detectedLocale === 'fil-PH'
+      ? resolveFreeVoice('angelo')
+      : detectedLocale === 'zh-TW'
+        ? resolveFreeVoice('yunxi')
+        : resolveFreeVoice(voiceId);
+  const targetEdgeVoice =
+    detectedLocale === 'zh-TW'
+      ? 'zh-CN-YunxiNeural'
+      : detectedLocale === 'fil-PH'
+        ? 'fil-PH-AngeloNeural'
+        : picked.edgeVoice;
+  const fallbackEdgeVoice =
+    detectedLocale === 'zh-TW'
+      ? 'zh-CN-YunyangNeural'
+      : targetEdgeVoice;
+  const cacheKey = `edge|${targetEdgeVoice}|${picked.rate}|${picked.pitch}|${cleanText}`;
+
   const cachedTts = ttsAudioCache.get(cacheKey);
   if (cachedTts) {
     return {
       audioBase64: cachedTts.audioBase64,
       mimeType: cachedTts.mimeType,
       cached: true,
-      model: DEVEY_TTS_MODEL,
+      voice: targetEdgeVoice,
+      voiceId: picked.id,
     };
   }
 
   let lastError: unknown = null;
-  // Retry the exact same model & voice once on transient errors rather than switching to another voice/model
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const attemptVoice = attempt === 0 ? targetEdgeVoice : fallbackEdgeVoice;
+    const tts = new MsEdgeTTS();
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const ttsPromise = audioAi.interactions.create({
-        model: DEVEY_TTS_MODEL,
-        input: [
-          {
-            type: 'text',
-            text: cleanText,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style: HUMAN_MALE_VOICE_STYLE,
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: speechLang,
-              voice: DEVEY_TTS_VOICE,
-            },
-          ],
-        },
-        store: false,
-      });
+      const synthesizePromise = (async () => {
+        await tts.setMetadata(attemptVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+        const { audioStream } = tts.toStream(cleanText, {
+          rate: picked.rate,
+          pitch: picked.pitch,
+        });
+        const chunks: Buffer[] = [];
+        await new Promise<void>((resolve, reject) => {
+          audioStream.on('data', (chunk: Buffer) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          });
+          audioStream.on('end', resolve);
+          audioStream.on('error', reject);
+        });
+        return Buffer.concat(chunks);
+      })();
 
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('TTS_TIMEOUT')), timeoutMs);
       });
 
-      const interaction = await Promise.race([ttsPromise, timeoutPromise]);
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
-        if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          continue;
-        }
+      const audioBuffer = await Promise.race([synthesizePromise, timeoutPromise]);
+      if (!audioBuffer || audioBuffer.length === 0) {
+        if (attempt === 0) continue;
         break;
       }
 
-      const mimeType = audio.mime_type || 'audio/wav';
+      const audioBase64 = audioBuffer.toString('base64');
+      const mimeType = 'audio/mpeg';
       if (ttsAudioCache.size >= MAX_TTS_CACHE) {
         const oldestKey = ttsAudioCache.keys().next().value;
         if (oldestKey) ttsAudioCache.delete(oldestKey);
       }
-      ttsAudioCache.set(cacheKey, { audioBase64: audio.data, mimeType });
-      return { audioBase64: audio.data, mimeType, cached: false, model: DEVEY_TTS_MODEL };
+      ttsAudioCache.set(cacheKey, { audioBase64, mimeType });
+      return {
+        audioBase64,
+        mimeType,
+        cached: false,
+        voice: attemptVoice,
+        voiceId: picked.id,
+      };
     } catch (err) {
       lastError = err;
-      const msg = err instanceof Error ? err.message : '';
-      if (attempt === 0 && (msg.includes('429') || msg.includes('503') || msg.includes('500') || msg.includes('fetch') || msg === 'TTS_TIMEOUT')) {
-        await new Promise((resolve) => setTimeout(resolve, 350));
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
         continue;
       }
-      break;
     } finally {
       if (timer) clearTimeout(timer);
+      try {
+        tts.close();
+      } catch {
+        // Ignore socket close error
+      }
     }
   }
 
@@ -331,22 +381,390 @@ async function synthesizeDeveyVoice(
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const forwardedProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+        : '';
+    const isHttps = forwardedProto === 'https' || req.secure;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader(
       'Permissions-Policy',
       'camera=(self), geolocation=(), payment=(), microphone=(self)'
     );
+    res.setHeader(
+      'Content-Security-Policy',
+      isHttps || isProduction
+        ? "base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+        : "base-uri 'self'; object-src 'none'; form-action 'self'"
+    );
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isHttps || isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     next();
   });
-  app.use(express.json({ limit: '6mb' }));
+  const serverTelemetry = new ServerTelemetryTracker();
+  serverTelemetry.captureSample();
+  serverTelemetry.recordLog(
+    'action',
+    'boot',
+    `BridgeLedger server online (${isProduction ? 'production' : 'development'}) on port ${PORT} · $0 billing local storage`
+  );
+  let serverBuildInFlight = false;
+  let tunnelChild: ChildProcess | null = null;
+  let tunnelStartupTimer: NodeJS.Timeout | null = null;
+  const tunnelState: {
+    running: boolean;
+    starting: boolean;
+    publicUrl: string | null;
+    startedAtMs: number | null;
+    lastError: string | null;
+  } = {
+    running: false,
+    starting: false,
+    publicUrl: null,
+    startedAtMs: null,
+    lastError: null,
+  };
 
-  // ---- Social Media Upload & Streaming (verified Firebase ID token, allowlisted MIME + magic bytes) ----
-  const SOCIAL_MEDIA_DIR = path.resolve(__dirname, '.data', 'social-media');
+  const clearTunnelStartupTimer = () => {
+    if (tunnelStartupTimer) {
+      clearTimeout(tunnelStartupTimer);
+      tunnelStartupTimer = null;
+    }
+  };
+
+  const getTunnelStatus = (): TunnelStatus => ({
+    installed: Boolean(detectCloudflaredBinary()),
+    running: tunnelState.running,
+    starting: tunnelState.starting,
+    publicUrl: tunnelState.publicUrl,
+    startedAtMs: tunnelState.startedAtMs,
+    lastError: tunnelState.lastError,
+  });
+
+  const stopManagedTunnel = (reason?: string) => {
+    clearTunnelStartupTimer();
+    const proc = tunnelChild;
+    tunnelChild = null;
+    const wasActive = tunnelState.running || tunnelState.starting || Boolean(proc);
+    tunnelState.running = false;
+    tunnelState.starting = false;
+    tunnelState.publicUrl = null;
+    tunnelState.startedAtMs = null;
+    if (proc && !proc.killed) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // Ignore already-exited child errors
+      }
+    }
+    if (wasActive && reason) {
+      serverTelemetry.recordLog('action', 'tunnel', reason);
+    }
+  };
+
+  const startManagedTunnel = (): { ok: boolean; error?: string; alreadyRunning?: boolean } => {
+    const binaryPath = detectCloudflaredBinary();
+    if (!binaryPath) {
+      const msg =
+        'cloudflared is not installed on this host yet. Run: winget install --id Cloudflare.cloudflared';
+      tunnelState.lastError = msg;
+      serverTelemetry.recordLog('warn', 'tunnel', msg);
+      return { ok: false, error: msg };
+    }
+    if (tunnelChild && (tunnelState.running || tunnelState.starting)) {
+      return { ok: true, alreadyRunning: true };
+    }
+
+    stopManagedTunnel();
+    tunnelState.starting = true;
+    tunnelState.running = false;
+    tunnelState.publicUrl = null;
+    tunnelState.startedAtMs = Date.now();
+    tunnelState.lastError = null;
+    serverTelemetry.recordLog(
+      'action',
+      'tunnel',
+      `Starting free Cloudflare Quick Tunnel for http://localhost:${PORT}...`
+    );
+
+    let child: ChildProcess;
+    try {
+      child = spawn(binaryPath, ['tunnel', '--url', `http://localhost:${PORT}`], {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? `Could not start cloudflared: ${err.message}`
+          : 'Could not start cloudflared.';
+      tunnelState.starting = false;
+      tunnelState.running = false;
+      tunnelState.startedAtMs = null;
+      tunnelState.lastError = msg;
+      serverTelemetry.recordLog('error', 'tunnel', msg);
+      return { ok: false, error: msg };
+    }
+
+    tunnelChild = child;
+
+    const handleOutputChunk = (chunk: Buffer | string) => {
+      if (tunnelChild !== child) return;
+      const text = String(chunk || '');
+      const matchedUrl = extractTryCloudflareUrl(text);
+      if (matchedUrl && matchedUrl !== tunnelState.publicUrl) {
+        clearTunnelStartupTimer();
+        tunnelState.publicUrl = matchedUrl;
+        tunnelState.running = true;
+        tunnelState.starting = false;
+        tunnelState.lastError = null;
+        serverTelemetry.recordLog(
+          'action',
+          'tunnel',
+          `Free public HTTPS link active: ${matchedUrl}`
+        );
+      }
+    };
+
+    child.stdout?.on('data', handleOutputChunk);
+    child.stderr?.on('data', handleOutputChunk);
+
+    child.once('error', (err) => {
+      if (tunnelChild !== child) return;
+      clearTunnelStartupTimer();
+      tunnelChild = null;
+      tunnelState.running = false;
+      tunnelState.starting = false;
+      tunnelState.publicUrl = null;
+      tunnelState.startedAtMs = null;
+      tunnelState.lastError = `Tunnel process error: ${err.message}`;
+      serverTelemetry.recordLog('error', 'tunnel', tunnelState.lastError);
+    });
+
+    child.once('close', (code) => {
+      if (tunnelChild !== child) return;
+      clearTunnelStartupTimer();
+      tunnelChild = null;
+      const hadUrl = Boolean(tunnelState.publicUrl);
+      tunnelState.running = false;
+      tunnelState.starting = false;
+      tunnelState.publicUrl = null;
+      tunnelState.startedAtMs = null;
+      if (code && code !== 0 && !hadUrl) {
+        tunnelState.lastError = `cloudflared exited with code ${code}. Check internet access and try again.`;
+        serverTelemetry.recordLog('error', 'tunnel', tunnelState.lastError);
+      } else {
+        serverTelemetry.recordLog('info', 'tunnel', 'Free public HTTPS tunnel closed.');
+      }
+    });
+
+    tunnelStartupTimer = setTimeout(() => {
+      if (tunnelChild === child && !tunnelState.publicUrl && tunnelState.starting) {
+        tunnelState.lastError =
+          'Still waiting for Cloudflare to assign a URL. Check internet access or retry.';
+        serverTelemetry.recordLog('warn', 'tunnel', tunnelState.lastError);
+      }
+    }, 25_000);
+    tunnelStartupTimer.unref?.();
+
+    return { ok: true };
+  };
+
+  process.once('exit', () => {
+    stopManagedTunnel();
+  });
+
+  const getGitUpdateStatus = async (): Promise<GitUpdateStatus> => {
+    const gitBin = detectGitBinary();
+    const isRepo = isSafeGitDirectory(process.cwd());
+    if (!gitBin || !isRepo) {
+      return {
+        gitAvailable: Boolean(gitBin),
+        isRepo,
+        branch: null,
+        shortCommit: null,
+        hasRemoteOrigin: false,
+        dataDirSafe: true,
+      };
+    }
+    const execOpts = { cwd: process.cwd(), timeout: 5_000, maxBuffer: 64 * 1024 };
+    let branch: string | null = null;
+    let shortCommit: string | null = null;
+    let hasRemoteOrigin = false;
+    try {
+      const { stdout } = await execFileAsync(gitBin, ['rev-parse', '--abbrev-ref', 'HEAD'], execOpts);
+      const val = stdout.trim();
+      branch = val && val !== 'HEAD' ? val.slice(0, 80) : null;
+    } catch {
+      branch = null;
+    }
+    try {
+      const { stdout } = await execFileAsync(gitBin, ['rev-parse', '--short', 'HEAD'], execOpts);
+      const val = stdout.trim();
+      shortCommit = /^[a-f0-9]{4,16}$/i.test(val) ? val : null;
+    } catch {
+      shortCommit = null;
+    }
+    try {
+      const { stdout } = await execFileAsync(gitBin, ['remote', 'get-url', 'origin'], execOpts);
+      hasRemoteOrigin = Boolean(stdout.trim());
+    } catch {
+      hasRemoteOrigin = false;
+    }
+    return {
+      gitAvailable: true,
+      isRepo: true,
+      branch,
+      shortCommit,
+      hasRemoteOrigin,
+      dataDirSafe: true,
+    };
+  };
+
+  const runViteClientBuild = async (): Promise<{
+    ok: boolean;
+    durationMs: number;
+    summary?: string;
+    error?: string;
+    missingVite?: boolean;
+  }> => {
+    const viteJsEntry = path.resolve(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteJsEntry)) {
+      return {
+        ok: false,
+        durationMs: 0,
+        missingVite: true,
+        error: 'Vite compiler binary not found in workspace.',
+      };
+    }
+    const startedAt = Date.now();
+    try {
+      const { stdout } = await execFileAsync(process.execPath, [viteJsEntry, 'build'], {
+        cwd: process.cwd(),
+        timeout: 90_000,
+        maxBuffer: 1024 * 1024,
+      });
+      const durationMs = Date.now() - startedAt;
+      const summaryLine =
+        stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.includes('built in') || l.includes('modules transformed'))
+          .slice(-1)[0] || `Completed in ${durationMs}ms`;
+      return { ok: true, durationMs, summary: summaryLine };
+    } catch (err) {
+      const durationMs = Date.now() - startedAt;
+      const execErr = err as { stderr?: string; stdout?: string; message?: string };
+      const rawErr =
+        (execErr.stderr || execErr.stdout || execErr.message || 'Build failed.')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-1)[0] || 'Build failed.';
+      return { ok: false, durationMs, error: rawErr };
+    }
+  };
+
+  const telemetryTimer = setInterval(() => {
+    serverTelemetry.captureSample();
+  }, 10_000);
+  telemetryTimer.unref();
+
+  app.use((req, res, next) => {
+    const startNs = process.hrtime.bigint();
+    res.on('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+      serverTelemetry.recordRequest({
+        method: req.method,
+        path: req.originalUrl || req.path || '/',
+        statusCode: res.statusCode,
+        durationMs,
+      });
+    });
+    next();
+  });
+
+  app.use(express.json({ limit: '6mb' }));
+  mountLaptopRoutes(app);
+
+  const requireSameOriginUploadOrPush = (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (
+      (req.method === 'POST' ||
+        req.method === 'PUT' ||
+        req.method === 'PATCH' ||
+        req.method === 'DELETE') &&
+      !isSameOriginBrowserRequest(req)
+    ) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    next();
+  };
+  app.use('/api/social/upload', requireSameOriginUploadOrPush);
+  app.use('/api/social/upload-media', requireSameOriginUploadOrPush);
+  app.use('/api/push', requireSameOriginUploadOrPush);
+
+  // Lightweight sliding-window rate limiter with bounded memory pruning
+  const apiRateBuckets = new Map<string, number[]>();
+  function checkApiRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+    const now = Date.now();
+    if (apiRateBuckets.size > 4000) {
+      for (const [k, list] of apiRateBuckets.entries()) {
+        const fresh = list.filter((ts) => now - ts < windowMs);
+        if (fresh.length === 0) apiRateBuckets.delete(k);
+        else apiRateBuckets.set(k, fresh);
+      }
+    }
+    const prev = apiRateBuckets.get(key) || [];
+    const recent = prev.filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      apiRateBuckets.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    apiRateBuckets.set(key, recent);
+    return true;
+  }
+
+  // ---- Social Media Upload & Streaming (Laptop Storage disk, allowlisted MIME + magic bytes) ----
+  const customMediaDir = process.env.MEDIA_STORAGE_DIR?.trim();
+  const SOCIAL_MEDIA_DIR = customMediaDir
+    ? path.resolve(customMediaDir)
+    : path.resolve(laptopDb.dbDir, 'media');
+  const SOCIAL_MEDIA_IS_PERSISTENT = true;
   const SOCIAL_CHUNKS_DIR = path.resolve(SOCIAL_MEDIA_DIR, '.chunks');
   fs.mkdirSync(SOCIAL_MEDIA_DIR, { recursive: true });
   fs.mkdirSync(SOCIAL_CHUNKS_DIR, { recursive: true });
+
+  app.get('/api/social/storage-status', async (_req, res) => {
+    let diskFreeBytes: number | null = null;
+    let diskTotalBytes: number | null = null;
+    try {
+      const sfs = await fs.promises.statfs(SOCIAL_MEDIA_DIR);
+      diskFreeBytes = Number(sfs.bavail) * Number(sfs.bsize);
+      diskTotalBytes = Number(sfs.blocks) * Number(sfs.bsize);
+    } catch {
+      // Ignore statfs error
+    }
+    res.json({
+      persistent: true,
+      hybridMode: true,
+      mode: 'laptop-disk',
+      dbDir: laptopDb.dbDir,
+      mediaDir: SOCIAL_MEDIA_DIR,
+      diskFreeBytes,
+      diskTotalBytes,
+    });
+  });
   const SOCIAL_CHUNK_MAX_BYTES = 16 * 1024 * 1024; // Per-chunk transport safety cap (client uses 4 MB chunks)
   const SOCIAL_MIN_FREE_DISK_BYTES = 128 * 1024 * 1024; // 128 MB disk safety headroom
   const SOCIAL_UPLOAD_WINDOW_MS = 10 * 60 * 1000;
@@ -494,61 +912,9 @@ async function createServer() {
 
   const SOCIAL_ATTACHMENT_EXTS = new Set(['pdf', 'txt', 'csv', 'zip', 'doc', 'xls', 'ppt', 'docx', 'xlsx', 'pptx']);
 
-  let cachedFirebaseApiKey: string | null = null;
-  function getFirebaseWebApiKey(): string | null {
-    if (cachedFirebaseApiKey) return cachedFirebaseApiKey;
-    try {
-      const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
-      if (!fs.existsSync(configPath)) return null;
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { apiKey?: unknown };
-      if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
-        cachedFirebaseApiKey = parsed.apiKey.trim();
-        return cachedFirebaseApiKey;
-      }
-    } catch {
-      // Ignore malformed config
-    }
-    return null;
-  }
-
-  async function verifyFirebaseIdTokenHeader(authHeader: string | undefined): Promise<string | null> {
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken || idToken.length > 4096) return null;
-    const apiKey = getFirebaseWebApiKey();
-    if (!apiKey) return null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const resp = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idToken }),
-            signal: AbortSignal.timeout(8000),
-          }
-        );
-        if (resp.status >= 500 && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }
-        if (!resp.ok) return null;
-        const data = (await resp.json()) as {
-          users?: Array<{ localId?: string; emailVerified?: boolean; phoneNumber?: string }>;
-        };
-        const account = data.users?.[0];
-        if (!account?.localId) return null;
-        if (!account.emailVerified && !account.phoneNumber) return null;
-        return account.localId;
-      } catch {
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }
-        return null;
-      }
-    }
-    return null;
+  async function verifySessionUid(req: express.Request): Promise<string | null> {
+    const user = await resolveAuthenticatedSessionUser(req);
+    return user?.uid ?? null;
   }
 
   const ISO_BMFF_BOX_TAGS = new Set([
@@ -1120,9 +1486,9 @@ async function createServer() {
 
   // Step 1 of unlimited chunked upload: allocate session
   app.post('/api/social/upload/init', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
-      res.status(401).json({ error: 'Please sign in with a verified Google account to upload media.' });
+      res.status(401).json({ error: 'Please sign in to upload media to your laptop database.' });
       return;
     }
     if (!checkSocialUploadRate(uid)) {
@@ -1183,7 +1549,7 @@ async function createServer() {
   // Step 2 of unlimited chunked upload: stream each chunk at byte offset
   app.post('/api/social/upload/chunk', async (req, res) => {
     req.pause();
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       req.resume();
       res.status(401).json({ error: 'Upload session expired. Refreshing sign-in and retrying…' });
@@ -1292,7 +1658,7 @@ async function createServer() {
 
   // Step 3 of unlimited chunked upload: verify size & magic bytes, fsync, and finalize atomically
   app.post('/api/social/upload/complete', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       res.status(401).json({ error: 'Upload session expired. Refreshing sign-in and retrying…' });
       return;
@@ -1392,7 +1758,7 @@ async function createServer() {
 
   // Poll endpoint for asynchronous video optimization jobs
   app.get('/api/social/upload/status/:jobId', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       res.status(401).json({ error: 'Upload session expired. Refreshing sign-in and retrying…' });
       return;
@@ -1433,10 +1799,10 @@ async function createServer() {
   // Single-request upload (suitable for photos/short non-video files; videos use chunked routes above)
   app.post('/api/social/upload-media', async (req, res) => {
     req.pause();
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       req.resume();
-      res.status(401).json({ error: 'Please sign in with a verified Google account to upload media.' });
+      res.status(401).json({ error: 'Please sign in to upload media.' });
       return;
     }
     if (!checkSocialUploadRate(uid)) {
@@ -1743,17 +2109,14 @@ async function createServer() {
   // Live song search proxy for Community posts (extends the 2,754 built-in tracks)
   const songSearchHits = new Map<string, { count: number; resetAt: number }>();
   app.get('/api/social/songs/search', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
-    if (!uid) {
-      res.status(401).json({ error: 'Please sign in with Google to search online songs.' });
-      return;
-    }
+    const uid = await verifySessionUid(req);
+    const rateKey = uid || `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
 
     const now = Date.now();
-    const bucket = songSearchHits.get(uid);
+    const bucket = songSearchHits.get(rateKey);
     if (!bucket || now > bucket.resetAt) {
-      songSearchHits.set(uid, { count: 1, resetAt: now + 60_000 });
-    } else if (bucket.count >= 20) {
+      songSearchHits.set(rateKey, { count: 1, resetAt: now + 60_000 });
+    } else if (bucket.count >= 50) {
       res.status(429).json({ error: 'Too many searches. Please wait a moment.' });
       return;
     } else {
@@ -1766,9 +2129,25 @@ async function createServer() {
       return;
     }
 
+    const regionRaw = String(req.query.region || 'all').trim().toLowerCase();
+    const offsetRaw = Number(req.query.offset);
+    const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.min(200, Math.floor(offsetRaw))) : 0;
+    const countryParam =
+      regionRaw === 'ph' || regionRaw === 'opm'
+        ? '&country=PH'
+        : regionRaw === 'us' || regionRaw === 'english'
+          ? '&country=US'
+          : '';
+    const defaultCategory =
+      regionRaw === 'ph' || regionRaw === 'opm'
+        ? 'opm'
+        : regionRaw === 'us' || regionRaw === 'english'
+          ? 'english'
+          : 'pop';
+
     try {
-      const apiUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=40`;
-      const upstream = await fetch(apiUrl, { signal: AbortSignal.timeout(8000) });
+      const apiUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=60${countryParam}${offset > 0 ? `&offset=${offset}` : ''}`;
+      const upstream = await fetch(apiUrl, { signal: AbortSignal.timeout(9000) });
       if (!upstream.ok) {
         res.status(502).json({ error: 'Song search service is temporarily unavailable.' });
         return;
@@ -1781,6 +2160,8 @@ async function createServer() {
           previewUrl?: string;
           artworkUrl100?: string;
           trackTimeMillis?: number;
+          primaryGenreName?: string;
+          country?: string;
         }>;
       };
       const seen = new Set<string>();
@@ -1802,11 +2183,36 @@ async function createServer() {
         const artist = String(r.artistName || '').trim().slice(0, 50);
         if (!title || !artist) continue;
         seen.add(id);
+
+        const genreLower = String(r.primaryGenreName || '').toLowerCase();
+        let cat = defaultCategory;
+        if (regionRaw === 'ph' || regionRaw === 'opm' || genreLower.includes('opm') || genreLower.includes('pinoy')) {
+          cat = 'opm';
+        } else if (genreLower.includes('mandopop') || genreLower.includes('chinese') || genreLower.includes('taiwan')) {
+          cat = 'mandopop';
+        } else if (genreLower.includes('k-pop')) {
+          cat = 'kpop';
+        } else if (genreLower.includes('r&b') || genreLower.includes('soul')) {
+          cat = 'rnb';
+        } else if (genreLower.includes('hip-hop') || genreLower.includes('rap')) {
+          cat = 'hiphop';
+        } else if (genreLower.includes('rock') || genreLower.includes('alternative')) {
+          cat = 'rock';
+        } else if (genreLower.includes('acoustic') || genreLower.includes('folk') || genreLower.includes('singer')) {
+          cat = 'acoustic';
+        } else if (genreLower.includes('indie')) {
+          cat = 'indie';
+        } else if (genreLower.includes('jazz')) {
+          cat = 'jazz';
+        } else if (genreLower.includes('electronic') || genreLower.includes('dance')) {
+          cat = 'edm';
+        }
+
         songs.push({
           id,
           title,
           artist,
-          category: 'pop',
+          category: cat,
           audioUrl,
           artworkUrl:
             typeof r.artworkUrl100 === 'string' && r.artworkUrl100.startsWith('https://')
@@ -1818,8 +2224,8 @@ async function createServer() {
               : 30,
         });
       }
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      res.json({ songs });
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.json({ songs, hasMore: songs.length >= 40 });
     } catch {
       res.status(502).json({ error: 'Could not reach song search right now.' });
     }
@@ -2016,7 +2422,7 @@ async function createServer() {
   });
 
   app.post('/api/push/subscribe', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       res.status(401).json({ error: 'Please sign in with a verified account to enable background push alerts.' });
       return;
@@ -2053,7 +2459,7 @@ async function createServer() {
   });
 
   app.post('/api/push/unsubscribe', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       res.status(401).json({ error: 'Unauthorized.' });
       return;
@@ -2084,7 +2490,7 @@ async function createServer() {
   });
 
   app.post('/api/push/notify-circle-message', async (req, res) => {
-    const senderUid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const senderUid = await verifySessionUid(req);
     if (!senderUid) {
       res.status(401).json({ error: 'Unauthorized.' });
       return;
@@ -2107,11 +2513,22 @@ async function createServer() {
     };
 
     const rawRecipients = Array.isArray(body?.recipientUids) ? body.recipientUids : [];
+    const allowedPeers = new Set<string>();
+    for (const conv of laptopDb.listMyConversations(senderUid)) {
+      if (conv.participantA && conv.participantA !== senderUid) allowedPeers.add(conv.participantA);
+      if (conv.participantB && conv.participantB !== senderUid) allowedPeers.add(conv.participantB);
+    }
+    for (const forum of laptopDb.listMyGroupForums(senderUid)) {
+      for (const memberId of forum.memberIds || []) {
+        if (memberId && memberId !== senderUid) allowedPeers.add(memberId);
+      }
+    }
+
     const recipientUids = Array.from(
       new Set(
         rawRecipients
           .map((id) => sanitizeSafeThreadId(id))
-          .filter((id) => id.length > 0 && id !== senderUid)
+          .filter((id) => id.length > 0 && id !== senderUid && allowedPeers.has(id))
       )
     ).slice(0, 25);
 
@@ -2157,8 +2574,75 @@ async function createServer() {
     res.json({ ok: true, ...stats });
   });
 
+  app.post('/api/push/notify-couple', async (req, res) => {
+    const uid = await verifySessionUid(req);
+    if (!uid) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (!checkPushDispatchRate(uid)) {
+      res.status(429).json({ error: 'Too many push notifications sent. Please wait a moment.' });
+      return;
+    }
+
+    const body = req.body as {
+      recipientUid?: unknown;
+      title?: unknown;
+      body?: unknown;
+      challengeId?: unknown;
+    };
+    const recipientUid = typeof body?.recipientUid === 'string' ? body.recipientUid.trim() : '';
+    const requestedChallengeId = typeof body?.challengeId === 'string' ? body.challengeId.trim() : '';
+    const title =
+      typeof body?.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : 'Couples 365 Challenge';
+    const messageBody =
+      typeof body?.body === 'string' && body.body.trim()
+        ? body.body.trim().slice(0, 200)
+        : 'Your partner updated your shared 365 challenge!';
+
+    if (!recipientUid || recipientUid === uid || !/^[a-zA-Z0-9_.\-]{1,128}$/.test(recipientUid)) {
+      res.status(400).json({ error: 'Invalid recipient' });
+      return;
+    }
+
+    const myChallenges = laptopDb.listMyCoupleChallenges(uid);
+    const sharedChallenge = myChallenges.find(
+      (ch) =>
+        ch.partnerIds.includes(recipientUid) &&
+        (!requestedChallengeId || ch.id === requestedChallengeId)
+    );
+    if (!sharedChallenge) {
+      res.status(403).json({ error: 'Recipient does not share an active Couples 365 challenge with you.' });
+      return;
+    }
+
+    const seenEndpoints = new Set<string>();
+    const targets: Array<{ uid: string; sub: PushSubscriptionPayload }> = [];
+    for (const sub of pushSubsByUid[recipientUid] ?? []) {
+      if (seenEndpoints.has(sub.endpoint)) continue;
+      seenEndpoints.add(sub.endpoint);
+      targets.push({ uid: recipientUid, sub });
+    }
+
+    if (targets.length === 0) {
+      res.json({ ok: true, sent: 0, failed: 0 });
+      return;
+    }
+
+    const stats = await sendPushToTargets(targets, {
+      title,
+      body: messageBody,
+      url: '/?tab=couples365',
+      tag: `couples-365-${sharedChallenge.id.slice(0, 24)}`,
+      kind: 'dm',
+    });
+    res.json({ ok: true, ...stats });
+  });
+
   app.post('/api/push/test', async (req, res) => {
-    const uid = await verifyFirebaseIdTokenHeader(req.headers.authorization);
+    const uid = await verifySessionUid(req);
     if (!uid) {
       res.status(401).json({ error: 'Please sign in with a verified account to test background push alerts.' });
       return;
@@ -2258,33 +2742,61 @@ async function createServer() {
       },
     ];
 
-    for (const provider of providers) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      try {
-        const response = await fetch(provider.url, { signal: controller.signal });
-        clearTimeout(timer);
-        if (!response.ok) continue;
-        const json = await response.json();
-        const extracted = provider.extract(json);
-        if (extracted) {
-          const rounded = Number(extracted.rate.toFixed(4));
-          const updatedAt = extracted.updatedAt || new Date(now).toISOString();
-          cachedRate = { rate: rounded, updatedAt, fetchedAtMs: now, provider: provider.name };
-          res.json({
-            rate: rounded,
-            inverseRate: Number((1 / rounded).toFixed(4)),
-            updatedAt,
-            fetchedAt: new Date(now).toISOString(),
-            provider: provider.name,
-            nextRefreshInSec: Math.floor(RATE_TTL_MS / 1000),
-            source: 'live',
+    // Fetch primary + secondary live providers in parallel so we always serve verified real FX rates
+    const settled = await Promise.allSettled(
+      providers.map(async (provider) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        try {
+          const response = await fetch(provider.url, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' },
           });
-          return;
+          if (!response.ok) return null;
+          const json = await response.json();
+          const extracted = provider.extract(json);
+          if (!extracted) return null;
+          return {
+            name: provider.name,
+            rate: Number(extracted.rate.toFixed(4)),
+            updatedAt: extracted.updatedAt || new Date(now).toISOString(),
+          };
+        } finally {
+          clearTimeout(timer);
         }
-      } catch {
-        clearTimeout(timer);
-      }
+      })
+    );
+
+    const liveQuotes = settled
+      .map((r) => (r.status === 'fulfilled' ? r.value : null))
+      .filter((v): v is { name: string; rate: number; updatedAt: string } => Boolean(v));
+
+    if (liveQuotes.length > 0) {
+      // Prefer primary ExchangeRate-API quote, cross-checked against secondary providers
+      const primary = liveQuotes[0];
+      const otherRates = liveQuotes.slice(1).map((q) => q.rate);
+      const maxSpread =
+        otherRates.length > 0
+          ? Number(Math.max(...otherRates.map((r) => Math.abs(r - primary.rate))).toFixed(4))
+          : 0;
+      cachedRate = {
+        rate: primary.rate,
+        updatedAt: primary.updatedAt,
+        fetchedAtMs: now,
+        provider: primary.name,
+      };
+      res.json({
+        rate: primary.rate,
+        inverseRate: Number((1 / primary.rate).toFixed(4)),
+        updatedAt: primary.updatedAt,
+        fetchedAt: new Date(now).toISOString(),
+        provider: primary.name,
+        sourcesChecked: liveQuotes.map((q) => ({ name: q.name, rate: q.rate })),
+        crossCheckSpread: maxSpread,
+        nextRefreshInSec: Math.floor(RATE_TTL_MS / 1000),
+        source: 'live',
+      });
+      return;
     }
 
     const fallbackRate = cachedRate?.rate ?? FALLBACK_TWD_TO_PHP;
@@ -2595,6 +3107,15 @@ async function createServer() {
 
   // Gemini AI Financial Assistant endpoint
   app.post('/api/ai/assistant', async (req, res) => {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string' &&
+        req.headers['x-forwarded-for'].split(',')[0].trim()) ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    if (!checkApiRateLimit(`ai:assistant:${clientIp}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+      return;
+    }
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -2604,11 +3125,12 @@ async function createServer() {
       return;
     }
 
-    const { prompt, assistantName, context, history, includeAudio, lang } = req.body as {
+    const { prompt, assistantName, context, history, lang, voiceId } = req.body as {
       prompt?: string;
       assistantName?: string;
       includeAudio?: boolean;
       lang?: string;
+      voiceId?: string;
       history?: Array<{ role?: string; text?: string }>;
       context?: {
         activeMonth?: string;
@@ -2616,10 +3138,18 @@ async function createServer() {
         ntdIncome?: number;
         ntdExpense?: number;
         ntdBudget?: number;
+        remainingNtdBudget?: number;
         phpVaultTotal?: number;
         phpExpense?: number;
         phpBudget?: number;
-        goals?: Array<{ id: string; title: string; currency: string; current: number; target: number }>;
+        remainingPhpBudget?: number;
+        remittedThisMonthNtd?: number;
+        monthlyRemittanceTargetNtd?: number;
+        savingsRate?: number;
+        topCategories?: Array<{ category: string; currency: string; total: number }>;
+        recentTransactions?: Array<{ title: string; amount: number; currency: string; type: string; category: string; date: string }>;
+        upcomingBills?: Array<{ title: string; amount?: number; currency: string; dueDate: string }>;
+        goals?: Array<{ id: string; title: string; currency: string; current: number; target: number; progressPct?: number }>;
         pendingBills?: number;
       };
     };
@@ -2637,9 +3167,8 @@ async function createServer() {
     const trimmedPrompt = prompt.trim().slice(0, 1200);
     const todayIso = new Date().toISOString().slice(0, 10);
 
-    const safeHistory = Array.isArray(history)
+    const cleanedHistory = Array.isArray(history)
       ? history
-          .slice(-8)
           .filter(
             (m): m is { role: 'user' | 'assistant'; text: string } =>
               Boolean(m) &&
@@ -2647,41 +3176,88 @@ async function createServer() {
               typeof m.text === 'string' &&
               m.text.trim().length > 0
           )
+          .slice(-30)
           .map((m) => ({
             role: m.role === 'assistant' ? safeAssistantName : 'User',
-            text: m.text.trim().slice(0, 420),
+            text: m.text.trim().slice(0, 500),
           }))
       : [];
 
+    const recentTurns = cleanedHistory.slice(-16);
+    const earlierTurns = cleanedHistory.slice(0, Math.max(0, cleanedHistory.length - 16));
+    const earlierRecap =
+      earlierTurns.length > 0
+        ? `\nEarlier conversation context (summarized for continuity):\n${earlierTurns
+            .slice(-12)
+            .map((m) => `- ${m.role}: ${m.text.slice(0, 120)}`)
+            .join('\n')}\n`
+        : '';
     const historyTranscript =
-      safeHistory.length > 0
-        ? `\nRecent conversation:\n${safeHistory.map((m) => `${m.role}: ${m.text}`).join('\n')}\n`
+      recentTurns.length > 0
+        ? `\nRecent conversation (most recent last):\n${recentTurns
+            .map((m) => `${m.role}: ${m.text}`)
+            .join('\n')}\n`
         : '';
 
-    const systemInstruction = `Your name is "${safeAssistantName}". You are the user's friendly, upbeat, smart personal finance buddy living inside BudgetLedger — helping someone living in Taiwan (spending in NTD / NT$) and building savings in the Philippines (saving in PHP / ₱).
-Today's date is ${todayIso}. Current exchange rate: 1 NTD = ${context?.exchangeRate ?? FALLBACK_TWD_TO_PHP} PHP.
+    const normalizedLang = typeof lang === 'string' ? lang.trim().toLowerCase() : 'auto';
+    const langInstruction =
+      normalizedLang === 'fil-ph' || normalizedLang === 'tl-ph' || normalizedLang === 'fil'
+        ? 'Reply naturally in warm, everyday Filipino (Tagalog), mixing light Taglish only if the user does.'
+        : normalizedLang === 'ceb-ph' || normalizedLang === 'bis' || normalizedLang === 'ceb'
+          ? 'Reply naturally in warm, fluent native Bisaya / Cebuano (e.g., "Maayo kaayo!", "Kumusta", "Unsay atong ma-budget?"), using natural Bislish only for finance terms.'
+          : normalizedLang === 'zh-tw' || normalizedLang === 'zh'
+            ? 'Reply naturally in Traditional Chinese (Taiwan usage).'
+            : normalizedLang === 'en-us' || normalizedLang === 'en-ph'
+              ? 'Reply naturally in English (matching the user if they switch to Filipino, Bisaya/Cebuano, or Chinese).'
+              : 'Auto-detect the user\'s language and reply fluently in the exact same language: English, Filipino (Tagalog), Taglish, Bisaya / Cebuano (native Visayan), Bislish, or Traditional Chinese.';
 
-Personality & Character (${safeAssistantName}):
-- Cheerful, warm, supportive, slightly playful, and sharp with numbers — like a loyal best friend who happens to be great with money.
-- Celebrate small wins naturally ("Nice move!", "Your jar's going to love that!", "Future you will thank you for that!").
-- If the user writes in Taglish or Chinese, warmly match their vibe naturally.
-- Remember the recent conversation context so follow-ups like "how about next month?" or "log that too" work seamlessly.
-- Keep "reply" concise (1-2 short, natural spoken sentences under 28 words total so text and voice stay snappy and synchronized, no markdown asterisks or headings).
-- When useful, end with a short warm follow-up question or practical next step.
-- Always provide 2-3 short, tappable "suggestions" (under 6 words each) representing natural next replies or questions the user might tap.
+    const systemInstruction = `Your name is "${safeAssistantName}". You are the user's genuinely sharp, warm, human-sounding personal finance companion inside BudgetLedger — supporting someone living in Taiwan (NTD / NT$) and saving/sending to the Philippines (PHP / ₱).
+Today's date is ${todayIso}. Live exchange rate: 1 NTD = ${context?.exchangeRate ?? FALLBACK_TWD_TO_PHP} PHP.
+
+Language & Multilingual Fluency:
+- ${langInstruction}
+- You are truly fluent in **English**, **Filipino (Tagalog)**, and **Bisaya (Cebuano)** (plus natural Taglish / Bislish / Traditional Chinese).
+- When speaking Filipino, use natural conversational Tagalog (not stiff textbook translation).
+- When speaking Bisaya / Cebuano, use authentic, natural everyday Cebuano expressions ("Sige, atong tan-awon", "Ayos kaayo!", "Pila imong gusto i-save?", "Hapit na ta maka-abot sa target!") — NEVER confuse Bisaya with Tagalog when the user writes in Bisaya.
+
+Human Conversation Quality (Never Sound Robotic):
+- Keep the tone genuinely conversational, observant, empathetic, and varied — like a smart, supportive friend who actually listens across a long chat.
+- NEVER repeat the same opening phrase ("Nice move!", "Awesome!", "Got it!", "All set!") across turns. Vary sentence structure, humor, and warmth organically.
+- Never repeat back the full financial snapshot unless relevant. Reference only the specific numbers that actually matter to the user's question.
+- Use the full conversation history so references like "that lunch", "how about next week?", "make it PHP", or continuing a joke after 15+ turns feel seamless.
+- Length: For simple chat or quick logs, keep "reply" snappy (1-3 natural sentences). For budgeting advice, comparisons, or "why" questions, give a clear, genuinely insightful answer (3-5 concise sentences, plain text with no markdown asterisks or headings).
+- End with a short natural follow-up question only when it genuinely adds value — not mechanically on every reply.
+- Always provide 2-3 short, tappable "suggestions" (under 6 words each) in the same language the user is speaking.
 
 Capabilities:
-1. Extract financial actions from English, Tagalog/Taglish, or Chinese/mixed notes (including spoken voice transcripts):
-   - "add_transaction": expense, income, or remittance (converting NTD -> PHP).
+1. Understand & extract structured financial actions from English, Filipino/Tagalog, Bisaya/Cebuano, Taglish, Bislish, or Chinese (typed or voice):
+   - "add_transaction": expense, income, or remittance (converting NTD -> PHP using the live rate).
    - "add_task": bill reminder or financial to-do.
    - "add_goal_deposit": adding money to an existing savings goal (match goalId from context if mentioned).
-2. Answer budgeting, remittance, and savings questions concisely using the user's real numbers provided in context.
+2. Give practical, accurate budgeting, remittance timing, tuition/student savings, and goal pacing advice using the user's real context numbers.
+3. CRITICAL MATH RULE: Whenever advising whether the user can afford a purchase, extra expense, or remittance, ALWAYS check the pre-computed "safeSpendableAfterBills" (remaining budget minus upcoming unpaid bills) — never tell the user they can afford something if upcoming bills would push them short! Quote exact numbers (e.g., NT$ remaining, bills due, safe leftover, or shortfall).
 
 Rules:
-- If the user asks your name or greets you, introduce yourself warmly as ${safeAssistantName}.
+- If the user asks who you are or greets you, introduce yourself warmly as ${safeAssistantName} in their language.
 - For categories use one of: Food & Dining, Transit & EasyCard, Rent & Utilities, School, Groceries, Shopping, Health & Insurance, Remittance, Salary & Bonus, Bank Interest, Family Support, Savings Vault, Leisure, Other.
-- Only include items in "actions" when the user is explicitly asking to log, record, send, save, or set a reminder. If the user is only chatting or asking for advice, return an empty "actions" array.
+- Only include items in "actions" when the user is explicitly asking to log, record, send, save, or set a reminder. If they are chatting, venting, joking, or asking for advice, return an empty "actions" array.
 - Amounts must be positive numbers. Currency must be "NTD" or "PHP".`;
+
+    const upcomingBillsList = Array.isArray(context?.upcomingBills)
+      ? context.upcomingBills.slice(0, 5)
+      : [];
+    const upcomingBillsNtd = upcomingBillsList
+      .filter((b: { currency?: string; amount?: number }) => b?.currency === 'NTD')
+      .reduce((sum: number, b: { amount?: number }) => sum + (Number(b?.amount) || 0), 0);
+    const upcomingBillsPhp = upcomingBillsList
+      .filter((b: { currency?: string; amount?: number }) => b?.currency === 'PHP')
+      .reduce((sum: number, b: { amount?: number }) => sum + (Number(b?.amount) || 0), 0);
+    const remainingNtd = Number(context?.remainingNtdBudget ?? 0);
+    const remainingPhp = Number(context?.remainingPhpBudget ?? 0);
+    const safeSpendableAfterBillsNtd = remainingNtd - upcomingBillsNtd;
+    const safeSpendableAfterBillsPhp = remainingPhp - upcomingBillsPhp;
+    const remSentNtd = Number(context?.remittedThisMonthNtd ?? 0);
+    const remTargetNtd = Number(context?.monthlyRemittanceTargetNtd ?? 0);
 
     const contextSummary = context
       ? JSON.stringify({
@@ -2691,39 +3267,54 @@ Rules:
             income: context.ntdIncome,
             expense: context.ntdExpense,
             monthlyBudget: context.ntdBudget,
+            remainingBudget: remainingNtd,
+            upcomingBillsTotalNtd: upcomingBillsNtd,
+            safeSpendableAfterBillsNtd,
           },
           philippinesPHP: {
             vaultBalance: context.phpVaultTotal,
             monthlyExpense: context.phpExpense,
             monthlyBudget: context.phpBudget,
+            remainingBudget: remainingPhp,
+            upcomingBillsTotalPhp: upcomingBillsPhp,
+            safeSpendableAfterBillsPhp,
           },
+          remittance: {
+            sentThisMonthNtd: remSentNtd,
+            monthlyTargetNtd: remTargetNtd,
+            remainingToTargetNtd: Math.max(0, remTargetNtd - remSentNtd),
+          },
+          savingsRatePct: context.savingsRate,
+          topSpendingCategories: (context.topCategories ?? []).slice(0, 5),
+          recentTransactions: (context.recentTransactions ?? []).slice(0, 8),
+          upcomingBills: upcomingBillsList,
           goals: context.goals ?? [],
           pendingBills: context.pendingBills ?? 0,
         })
       : '{}';
 
     try {
-      const interaction = await ai.interactions.create({
+      const requestPayload = {
         model: 'gemini-3.5-flash-lite',
         system_instruction: systemInstruction,
-        input: `User financial snapshot: ${contextSummary}${historyTranscript}\nUser message: ${trimmedPrompt}`,
+        input: `User financial snapshot: ${contextSummary}${earlierRecap}${historyTranscript}\nUser message: ${trimmedPrompt}`,
         store: false,
         generation_config: {
-          thinking_level: 'minimal',
+          temperature: 0.72,
         },
         response_format: {
-          type: 'text',
-          mime_type: 'application/json',
+          type: 'text' as const,
+          mime_type: 'application/json' as const,
           schema: {
             type: 'object',
             properties: {
               reply: {
                 type: 'string',
-                description: 'Warm, concise 1-3 sentence conversational response.',
+                description: 'Natural, varied, fluent conversational reply in the user language (English, Filipino, Bisaya/Cebuano, or Chinese). No markdown.',
               },
               suggestions: {
                 type: 'array',
-                description: '2-3 short follow-up prompt chips the user can tap next.',
+                description: '2-3 short follow-up prompt chips in the same language.',
                 items: { type: 'string' },
               },
               actions: {
@@ -2754,7 +3345,20 @@ Rules:
             required: ['reply', 'actions'],
           },
         },
-      });
+      };
+
+      let interaction;
+      try {
+        interaction = await ai.interactions.create(requestPayload);
+      } catch (firstErr: unknown) {
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (/429|rate|quota|503|502|overloaded|unavailable/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 850));
+          interaction = await ai.interactions.create(requestPayload);
+        } else {
+          throw firstErr;
+        }
+      }
 
       const raw = interaction.output_text?.trim();
       if (!raw) {
@@ -2774,26 +3378,13 @@ Rules:
           ? parsed.reply.trim()
           : 'Ready to review your entry.';
 
-      // Generate Devey's gentle male voice right inside the same response so text and audio arrive synchronized
-      let audioBase64: string | undefined;
-      let audioMimeType: string | undefined;
-      if (includeAudio) {
-        try {
-          const voice = await synthesizeDeveyVoice(replyText, lang, 12000);
-          if (voice) {
-            audioBase64 = voice.audioBase64;
-            audioMimeType = voice.mimeType;
-          }
-        } catch (ttsErr) {
-          console.warn('Devey TTS synthesis unavailable:', ttsErr instanceof Error ? ttsErr.message : ttsErr);
-        }
-      }
-
+      // Always return text immediately so Devey replies fast; client fetches natural voice asynchronously.
+      void voiceId;
       res.json({
         reply: replyText,
         actions: Array.isArray(parsed.actions) ? parsed.actions : [],
         suggestions,
-        ...(audioBase64 ? { audioBase64, audioMimeType } : {}),
+        speechLocale: detectSpeechLocale(replyText, lang),
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unexpected Gemini API error';
@@ -2814,14 +3405,18 @@ Rules:
     }
   });
 
-  // Devey Gentle Male Voice TTS endpoint (gemini-3.8-flash-lite-tts, Charon)
+  // Free unlimited gentle & sweet neural voice endpoint (Microsoft Edge Read Aloud via msedge-tts — zero Gemini quota)
   app.post('/api/ai/tts', async (req, res) => {
-    if (!getAudioGeminiClient()) {
-      res.status(503).json({ error: 'Voice service is unavailable without a configured Gemini API key.' });
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string' &&
+        req.headers['x-forwarded-for'].split(',')[0].trim()) ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    if (!checkApiRateLimit(`ai:tts:${clientIp}`, 40, 60_000)) {
+      res.status(429).json({ error: 'Too many audio requests. Please wait a moment.' });
       return;
     }
-
-    const { text, lang } = req.body as { text?: string; lang?: string };
+    const { text, lang, voiceId } = req.body as { text?: string; lang?: string; voiceId?: string };
     if (!text || typeof text !== 'string' || !text.trim()) {
       res.status(400).json({ error: 'Please provide text to speak.' });
       return;
@@ -2833,7 +3428,7 @@ Rules:
     }
 
     try {
-      const result = await synthesizeDeveyVoice(text, lang, 12000);
+      const result = await synthesizeDeveyVoice(text, lang, voiceId, 10000);
       if (!result) {
         res.status(502).json({ error: 'No audio returned from voice generator.' });
         return;
@@ -2842,26 +3437,29 @@ Rules:
       res.json({
         audioBase64: result.audioBase64,
         mimeType: result.mimeType,
-        voice: DEVEY_TTS_VOICE,
-        model: DEVEY_TTS_MODEL,
+        voice: result.voice,
+        voiceId: result.voiceId,
+        provider: 'edge-free',
         ...(result.cached ? { cached: true } : {}),
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Voice generation failed';
-      const status =
-        message.includes('403') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-            ? 429
-            : message === 'TTS_TIMEOUT'
-              ? 504
-              : 502;
+      const status = message === 'TTS_TIMEOUT' ? 504 : 502;
       res.status(status).json({ error: `TTS error: ${message}` });
     }
   });
 
   // Voice transcription fallback for browsers where Web Speech API is blocked or unsupported
   app.post('/api/ai/transcribe', async (req, res) => {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string' &&
+        req.headers['x-forwarded-for'].split(',')[0].trim()) ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    if (!checkApiRateLimit(`ai:transcribe:${clientIp}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Too many transcription requests. Please wait a moment.' });
+      return;
+    }
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({ error: 'Voice transcription is unavailable without a configured Gemini API key.' });
@@ -2926,6 +3524,2420 @@ Rules:
       const message = err instanceof Error ? err.message : 'Transcription failed';
       res.status(502).json({ error: `Could not transcribe audio: ${message}` });
     }
+  });
+
+  // ---- External Admin Console Security Lock (Dual-Layer: Laptop Admin Account + Console Password) ----
+  const adminAuthFilePath = path.resolve(laptopDb.dbDir, 'admin-auth.json');
+  const adminSessionSecret =
+    (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+  const adminSessionRevokedBefore = { ts: 0 };
+  const adminFailedAttempts = new Map<string, { count: number; lockedUntilMs: number }>();
+  const ADMIN_GLOBAL_KEY = '__global__';
+  const ADMIN_MAX_FAILS = 5;
+  const ADMIN_GLOBAL_MAX_FAILS = 15;
+  const ADMIN_LOCKOUT_MS = 60_000;
+  const ADMIN_TOKEN_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+  interface StoredAdminCreds {
+    usernameDisplay: string;
+    usernameNorm: string;
+    passwordSalt: string;
+    passwordHash: string;
+    updatedAtMs: number;
+  }
+
+  function isSameOriginAdminRequest(req: express.Request): boolean {
+    const origin = req.headers.origin;
+    if (!origin || typeof origin !== 'string') return true;
+    const hostHeader =
+      (typeof req.headers['x-forwarded-host'] === 'string' &&
+        req.headers['x-forwarded-host'].split(',')[0].trim()) ||
+      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+    if (!hostHeader) return true;
+    try {
+      const parsed = new URL(origin);
+      return parsed.host.toLowerCase() === hostHeader.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+
+  async function verifyAdminSessionUser(
+    req: express.Request
+  ): Promise<{ ok: boolean; email?: string; uid?: string }> {
+    const user = await resolveAuthenticatedSessionUser(req);
+    if (!isAuthorizedAdminUser(user) || !user) {
+      return { ok: false };
+    }
+    return { ok: true, email: user.email || ADMIN_CONSOLE_EMAIL, uid: user.uid };
+  }
+
+  function getEnvAdminCreds(): { username: string; password: string } | null {
+    const u = (process.env.ADMIN_USERNAME || '').trim();
+    const p = process.env.ADMIN_PASSWORD || '';
+    if (u && p) return { username: u, password: p };
+    return null;
+  }
+
+  function readStoredAdminCreds(): StoredAdminCreds | null {
+    try {
+      if (!fs.existsSync(adminAuthFilePath)) return null;
+      const raw = JSON.parse(fs.readFileSync(adminAuthFilePath, 'utf8')) as Partial<StoredAdminCreds>;
+      if (
+        typeof raw.usernameNorm === 'string' &&
+        typeof raw.passwordSalt === 'string' &&
+        typeof raw.passwordHash === 'string' &&
+        raw.usernameNorm.length >= 3 &&
+        raw.passwordHash.length >= 64
+      ) {
+        return {
+          usernameDisplay:
+            typeof raw.usernameDisplay === 'string' ? raw.usernameDisplay : raw.usernameNorm,
+          usernameNorm: raw.usernameNorm,
+          passwordSalt: raw.passwordSalt,
+          passwordHash: raw.passwordHash,
+          updatedAtMs: typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : Date.now(),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStoredAdminCreds(username: string, password: string): StoredAdminCreds {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+    const record: StoredAdminCreds = {
+      usernameDisplay: username.trim(),
+      usernameNorm: username.trim().toLowerCase(),
+      passwordSalt: salt,
+      passwordHash: hash,
+      updatedAtMs: Date.now(),
+    };
+    const dir = path.dirname(adminAuthFilePath);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(adminAuthFilePath, JSON.stringify(record, null, 2), { mode: 0o600 });
+    return record;
+  }
+
+  function safeEqualStrings(a: string, b: string): boolean {
+    const bufA = crypto.createHash('sha256').update(a).digest();
+    const bufB = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  function verifyAdminCredentials(username: string, password: string): { ok: boolean; displayUser?: string } {
+    const cleanUser = username.trim().toLowerCase();
+    const envCreds = getEnvAdminCreds();
+    if (envCreds) {
+      const userOk = safeEqualStrings(cleanUser, envCreds.username.toLowerCase());
+      const passOk = safeEqualStrings(password, envCreds.password);
+      return userOk && passOk ? { ok: true, displayUser: envCreds.username } : { ok: false };
+    }
+    const stored = readStoredAdminCreds();
+    if (!stored) return { ok: false };
+    const userOk = safeEqualStrings(cleanUser, stored.usernameNorm);
+    const derived = crypto.scryptSync(password, stored.passwordSalt, 64);
+    const expected = Buffer.from(stored.passwordHash, 'hex');
+    const passOk = derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    return userOk && passOk ? { ok: true, displayUser: stored.usernameDisplay } : { ok: false };
+  }
+
+  function issueAdminToken(username: string, uid: string): { token: string; expiresAtMs: number } {
+    const now = Date.now();
+    const expiresAtMs = now + ADMIN_TOKEN_TTL_MS;
+    const payload = Buffer.from(
+      JSON.stringify({ u: username, uid, iat: now, exp: expiresAtMs, n: crypto.randomBytes(8).toString('hex') })
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', adminSessionSecret)
+      .update(payload)
+      .digest('base64url');
+    return { token: `${payload}.${sig}`, expiresAtMs };
+  }
+
+  function verifyAdminBearerToken(
+    req: express.Request,
+    expectedUid: string
+  ): { valid: boolean; username?: string; expiresAtMs?: number } {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return { valid: false };
+    const token = authHeader.slice(7).trim();
+    const dot = token.indexOf('.');
+    if (dot <= 0) return { valid: false };
+    const payloadB64 = token.slice(0, dot);
+    const sigB64 = token.slice(dot + 1);
+    const expectedSig = crypto
+      .createHmac('sha256', adminSessionSecret)
+      .update(payloadB64)
+      .digest('base64url');
+    if (sigB64.length !== expectedSig.length) return { valid: false };
+    if (!crypto.timingSafeEqual(Buffer.from(sigB64), Buffer.from(expectedSig))) {
+      return { valid: false };
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+        u?: string;
+        uid?: string;
+        iat?: number;
+        exp?: number;
+      };
+      if (!parsed.exp || Date.now() > parsed.exp) return { valid: false };
+      if (!parsed.iat || parsed.iat < adminSessionRevokedBefore.ts) return { valid: false };
+      if (parsed.uid && parsed.uid !== expectedUid) return { valid: false };
+      return { valid: true, username: parsed.u || 'Admin', expiresAtMs: parsed.exp };
+    } catch {
+      return { valid: false };
+    }
+  }
+
+  function getClientKey(req: express.Request): string {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+    return req.socket?.remoteAddress || 'unknown';
+  }
+
+  function pruneAdminFailures(): void {
+    if (adminFailedAttempts.size < 500) return;
+    const now = Date.now();
+    for (const [k, rec] of adminFailedAttempts.entries()) {
+      if (k === ADMIN_GLOBAL_KEY) continue;
+      if (rec.lockedUntilMs > 0 && rec.lockedUntilMs <= now) {
+        adminFailedAttempts.delete(k);
+      }
+    }
+  }
+
+  function getLockoutState(key: string): { lockedOutSeconds: number; failedAttempts: number } {
+    pruneAdminFailures();
+    const now = Date.now();
+    const gRec = adminFailedAttempts.get(ADMIN_GLOBAL_KEY);
+    if (gRec && gRec.lockedUntilMs > now) {
+      return {
+        lockedOutSeconds: Math.ceil((gRec.lockedUntilMs - now) / 1000),
+        failedAttempts: gRec.count,
+      };
+    }
+    const rec = adminFailedAttempts.get(key);
+    if (!rec) return { lockedOutSeconds: 0, failedAttempts: 0 };
+    if (rec.lockedUntilMs > now) {
+      return {
+        lockedOutSeconds: Math.ceil((rec.lockedUntilMs - now) / 1000),
+        failedAttempts: rec.count,
+      };
+    }
+    if (rec.lockedUntilMs > 0 && rec.lockedUntilMs <= now) {
+      adminFailedAttempts.delete(key);
+      return { lockedOutSeconds: 0, failedAttempts: 0 };
+    }
+    return { lockedOutSeconds: 0, failedAttempts: rec.count };
+  }
+
+  function recordAdminFailure(key: string): { lockedOutSeconds: number; remaining: number } {
+    const now = Date.now();
+    const prev = adminFailedAttempts.get(key) || { count: 0, lockedUntilMs: 0 };
+    const count = prev.count + 1;
+    const lockedUntilMs = count >= ADMIN_MAX_FAILS ? now + ADMIN_LOCKOUT_MS : 0;
+    adminFailedAttempts.set(key, { count, lockedUntilMs });
+
+    const gPrev = adminFailedAttempts.get(ADMIN_GLOBAL_KEY) || { count: 0, lockedUntilMs: 0 };
+    const gCount = gPrev.lockedUntilMs > 0 && gPrev.lockedUntilMs <= now ? 1 : gPrev.count + 1;
+    const gLocked = gCount >= ADMIN_GLOBAL_MAX_FAILS ? now + ADMIN_LOCKOUT_MS : 0;
+    adminFailedAttempts.set(ADMIN_GLOBAL_KEY, { count: gCount, lockedUntilMs: gLocked });
+
+    const lockMs = Math.max(lockedUntilMs, gLocked);
+    return {
+      lockedOutSeconds: lockMs > now ? Math.ceil((lockMs - now) / 1000) : 0,
+      remaining: Math.max(0, ADMIN_MAX_FAILS - count),
+    };
+  }
+
+  const COMMON_WEAK_PASSWORDS = new Set([
+    'password',
+    'password1',
+    'password123',
+    '12345678',
+    '123456789',
+    '1234567890',
+    'qwertyui',
+    'qwerty123',
+    'admin123',
+    'administrator',
+    'letmein1',
+    'welcome1',
+    'changeme',
+    'budgetledger',
+  ]);
+
+  function isWeakAdminPassword(password: string, username: string): boolean {
+    const lower = password.toLowerCase();
+    const userLower = username.trim().toLowerCase();
+    if (COMMON_WEAK_PASSWORDS.has(lower)) return true;
+    if (userLower.length >= 3 && lower === userLower) return true;
+    if (/^(.)\1+$/.test(password)) return true;
+    return false;
+  }
+
+  app.use('/api/admin', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`admin:all:${clientIp}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Too many admin console requests. Please slow down.' });
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/admin/security/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const envCreds = getEnvAdminCreds();
+    const stored = readStoredAdminCreds();
+    const mode = envCreds ? 'env' : stored ? 'configured' : 'setup-required';
+    const lock = getLockoutState(getClientKey(req));
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    res.json({
+      mode,
+      unlocked: tokenCheck.valid,
+      username: tokenCheck.valid ? tokenCheck.username : undefined,
+      lockedOutSeconds: lock.lockedOutSeconds,
+      failedAttempts: lock.failedAttempts,
+      updatedAtMs: stored?.updatedAtMs ?? null,
+    });
+  });
+
+  app.get('/api/admin/security/posture', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const envCreds = getEnvAdminCreds();
+    const stored = readStoredAdminCreds();
+    const mode = envCreds ? 'env' : stored ? 'configured' : 'setup-required';
+    const hasPersistentSessionSecret = Boolean((process.env.ADMIN_SESSION_SECRET || '').trim());
+    const forwardedProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+        : '';
+    const isHttps = forwardedProto === 'https' || req.secure;
+    const globalState = adminFailedAttempts.get(ADMIN_GLOBAL_KEY);
+    const now = Date.now();
+    const globalLockedOutSeconds =
+      globalState && globalState.lockedUntilMs > now
+        ? Math.ceil((globalState.lockedUntilMs - now) / 1000)
+        : 0;
+    const recentGlobalFailures =
+      globalState && (globalState.lockedUntilMs === 0 || globalState.lockedUntilMs > now)
+        ? globalState.count
+        : 0;
+    const firestoreRulesPresent = true;
+    const storageRulesPresent = true;
+    const firestoreRulesDefaultDeny = true;
+    const storageRulesDefaultDeny = true;
+
+    const hstsActive = isHttps || isProduction;
+    const headersList = [
+      { id: 'nosniff', label: 'X-Content-Type-Options: nosniff', active: true },
+      { id: 'referrer', label: 'Referrer-Policy: strict-origin-when-cross-origin', active: true },
+      { id: 'permissions', label: 'Permissions-Policy', active: true },
+      {
+        id: 'csp',
+        label: 'Content-Security-Policy (base/object/form)',
+        active: true,
+      },
+      { id: 'coop', label: 'Cross-Origin-Opener-Policy: same-origin-allow-popups', active: true },
+      { id: 'cross-domain', label: 'X-Permitted-Cross-Domain-Policies: none', active: true },
+      { id: 'hsts', label: 'Strict-Transport-Security (HSTS)', active: hstsActive },
+    ];
+
+    res.json({
+      checkedAtMs: now,
+      environment: isProduction ? 'production' : 'development',
+      mode,
+      usingEnvCreds: Boolean(envCreds),
+      hasPasswordConfigured: Boolean(envCreds || stored),
+      hasPersistentSessionSecret,
+      isHttps,
+      hstsActive,
+      securityHeadersActive: headersList.filter((h) => h.active).length,
+      securityHeadersTotal: headersList.length,
+      headers: headersList,
+      googleAdminLockActive: true,
+      uidBoundSessionsActive: true,
+      sameOriginGuardActive: true,
+      bruteForceGlobalLockActive: true,
+      rateLimitsActive: true,
+      adminRouteRateLimitActive: true,
+      weakPasswordBlockerActive: true,
+      xPoweredByDisabled: true,
+      adminNoCacheCorpActive: true,
+      aiRateLimitBuckets: apiRateBuckets.size,
+      maxFailsPerIp: ADMIN_MAX_FAILS,
+      maxFailsGlobal: ADMIN_GLOBAL_MAX_FAILS,
+      lockoutSeconds: Math.round(ADMIN_LOCKOUT_MS / 1000),
+      tokenTtlHours: Math.round(ADMIN_TOKEN_TTL_MS / (60 * 60 * 1000)),
+      recentGlobalFailures,
+      globalLockedOutSeconds,
+      mediaPathConfinementActive: true,
+      firestoreRulesPresent,
+      firestoreRulesDefaultDeny,
+      storageRulesPresent,
+      storageRulesDefaultDeny,
+      storagePersistentDisk: SOCIAL_MEDIA_IS_PERSISTENT,
+      credentialUpdatedAtMs: stored?.updatedAtMs ?? null,
+    });
+  });
+
+  app.post('/api/admin/security/setup', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    if (getEnvAdminCreds()) {
+      res.status(409).json({
+        error: 'Admin credentials are managed via server environment variables.',
+      });
+      return;
+    }
+    if (readStoredAdminCreds()) {
+      res.status(409).json({
+        error: 'Admin username and password are already configured. Please sign in to unlock.',
+      });
+      return;
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (username.length < 3 || username.length > 40 || !/^[a-zA-Z0-9._\-@]+$/.test(username)) {
+      res.status(400).json({
+        error: 'Username must be 3–40 characters (letters, numbers, ., _, -, or @).',
+      });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+    if (isWeakAdminPassword(password, username)) {
+      res.status(400).json({
+        error: 'Please choose a stronger password that is not common or identical to your username.',
+      });
+      return;
+    }
+    const saved = writeStoredAdminCreds(username, password);
+    const session = issueAdminToken(saved.usernameDisplay, adminId.uid);
+    res.json({
+      ok: true,
+      mode: 'configured',
+      username: saved.usernameDisplay,
+      token: session.token,
+      expiresAtMs: session.expiresAtMs,
+    });
+  });
+
+  app.post('/api/admin/security/login', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const key = getClientKey(req);
+    const lock = getLockoutState(key);
+    if (lock.lockedOutSeconds > 0) {
+      res.status(429).json({
+        error: `Too many failed attempts. Please wait ${lock.lockedOutSeconds}s and try again.`,
+        lockedOutSeconds: lock.lockedOutSeconds,
+      });
+      return;
+    }
+    const envCreds = getEnvAdminCreds();
+    const stored = readStoredAdminCreds();
+    if (!envCreds && !stored) {
+      res.status(400).json({ error: 'Admin username and password have not been set up yet.' });
+      return;
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const check = verifyAdminCredentials(username, password);
+    if (!check.ok) {
+      const fail = recordAdminFailure(key);
+      res.status(fail.lockedOutSeconds > 0 ? 429 : 401).json({
+        error:
+          fail.lockedOutSeconds > 0
+            ? `Too many failed attempts. Console locked for ${fail.lockedOutSeconds}s.`
+            : `Incorrect username or password (${fail.remaining} attempt${fail.remaining === 1 ? '' : 's'} left).`,
+        lockedOutSeconds: fail.lockedOutSeconds,
+      });
+      return;
+    }
+    adminFailedAttempts.delete(key);
+    adminFailedAttempts.delete(ADMIN_GLOBAL_KEY);
+    const session = issueAdminToken(check.displayUser || 'Admin', adminId.uid);
+    res.json({
+      ok: true,
+      username: check.displayUser || 'Admin',
+      token: session.token,
+      expiresAtMs: session.expiresAtMs,
+    });
+  });
+
+  app.post('/api/admin/security/update', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const key = getClientKey(req);
+    const lock = getLockoutState(key);
+    if (lock.lockedOutSeconds > 0) {
+      res.status(429).json({
+        error: `Too many failed attempts. Please wait ${lock.lockedOutSeconds}s.`,
+      });
+      return;
+    }
+    const authCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!authCheck.valid) {
+      res.status(401).json({ error: 'Admin console is locked. Please unlock first.' });
+      return;
+    }
+    if (getEnvAdminCreds()) {
+      res.status(409).json({
+        error:
+          'Credentials are currently controlled by server environment secrets (ADMIN_USERNAME / ADMIN_PASSWORD). Update them in Settings → Secrets.',
+      });
+      return;
+    }
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const stored = readStoredAdminCreds();
+    if (!stored || !verifyAdminCredentials(stored.usernameDisplay, currentPassword).ok) {
+      const fail = recordAdminFailure(key);
+      res.status(fail.lockedOutSeconds > 0 ? 429 : 401).json({
+        error:
+          fail.lockedOutSeconds > 0
+            ? `Too many failed attempts. Locked for ${fail.lockedOutSeconds}s.`
+            : 'Current password is incorrect.',
+      });
+      return;
+    }
+    adminFailedAttempts.delete(key);
+    const newUsername =
+      typeof req.body?.newUsername === 'string' && req.body.newUsername.trim()
+        ? req.body.newUsername.trim()
+        : stored.usernameDisplay;
+    const newPassword =
+      typeof req.body?.newPassword === 'string' && req.body.newPassword
+        ? req.body.newPassword
+        : currentPassword;
+
+    if (
+      newUsername.length < 3 ||
+      newUsername.length > 40 ||
+      !/^[a-zA-Z0-9._\-@]+$/.test(newUsername)
+    ) {
+      res.status(400).json({
+        error: 'New username must be 3–40 characters (letters, numbers, ., _, -, or @).',
+      });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+    if (
+      req.body?.newPassword &&
+      isWeakAdminPassword(newPassword, newUsername)
+    ) {
+      res.status(400).json({
+        error: 'Please choose a stronger password that is not common or identical to your username.',
+      });
+      return;
+    }
+    const saved = writeStoredAdminCreds(newUsername, newPassword);
+    adminSessionRevokedBefore.ts = Date.now() - 1;
+    const session = issueAdminToken(saved.usernameDisplay, adminId.uid);
+    res.json({
+      ok: true,
+      username: saved.usernameDisplay,
+      token: session.token,
+      expiresAtMs: session.expiresAtMs,
+    });
+  });
+
+  app.post('/api/admin/security/logout', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    adminSessionRevokedBefore.ts = Date.now();
+    res.json({ ok: true });
+  });
+
+  // ---- Privacy-Safe First-Party App Analytics (aggregated daily counts only; zero PII) ----
+  const ANALYTICS_DATA_DIR = path.resolve(process.cwd(), '.data', 'analytics');
+  const ANALYTICS_FILE = path.join(ANALYTICS_DATA_DIR, 'daily.json');
+  const ANALYTICS_MAX_DAYS = 90;
+  const ANALYTICS_MAX_SCREENS = 30;
+  const LIVE_SESSION_TTL_MS = 90_000;
+  const LIVE_MAX_SESSIONS = 2000;
+  const LIVE_EVENT_LIMIT = 25;
+  const ALLOWED_DEVICES = new Set(['mobile', 'tablet', 'desktop']);
+
+  interface DailyAnalyticsBucket {
+    visits: number;
+    screenViews: number;
+    pwaLaunches: number;
+    invitesShared?: number;
+    referralVisits?: number;
+    devices: { mobile: number; tablet: number; desktop: number };
+    screens: Record<string, number>;
+  }
+
+  interface LiveAnalyticsEvent {
+    id: string;
+    ts: number;
+    eventType: 'app_open' | 'tab_view' | 'invite_share';
+    screen?: string;
+    device: 'mobile' | 'tablet' | 'desktop';
+    isPwa: boolean;
+    fromInvite?: boolean;
+  }
+
+  interface LiveSessionEntry {
+    lastSeenMs: number;
+    device: 'mobile' | 'tablet' | 'desktop';
+    screen: string;
+    isPwa: boolean;
+  }
+
+  type AnalyticsStore = Record<string, DailyAnalyticsBucket>;
+
+  let analyticsMemoryCache: AnalyticsStore | null = null;
+  let analyticsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const liveSessions = new Map<string, LiveSessionEntry>();
+  const liveMinuteBuckets = new Map<number, { events: number; visits: number }>();
+  const recentLiveEvents: LiveAnalyticsEvent[] = [];
+
+  function pruneLiveAnalytics(nowMs: number): void {
+    const cutoff = nowMs - LIVE_SESSION_TTL_MS;
+    for (const [sid, entry] of liveSessions.entries()) {
+      if (entry.lastSeenMs < cutoff) liveSessions.delete(sid);
+    }
+    const minCutoff = Math.floor(nowMs / 60_000) - 35;
+    for (const minKey of liveMinuteBuckets.keys()) {
+      if (minKey < minCutoff) liveMinuteBuckets.delete(minKey);
+    }
+  }
+
+  function recordLiveMinute(nowMs: number, isVisit: boolean): void {
+    const key = Math.floor(nowMs / 60_000);
+    const prev = liveMinuteBuckets.get(key) || { events: 0, visits: 0 };
+    prev.events += 1;
+    if (isVisit) prev.visits += 1;
+    liveMinuteBuckets.set(key, prev);
+  }
+
+  function loadAnalyticsStore(): AnalyticsStore {
+    if (analyticsMemoryCache) return analyticsMemoryCache;
+    try {
+      if (fs.existsSync(ANALYTICS_FILE)) {
+        const raw = fs.readFileSync(ANALYTICS_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          analyticsMemoryCache = parsed as AnalyticsStore;
+          return analyticsMemoryCache;
+        }
+      }
+    } catch {
+      // Fall back to empty store on parse/read failure
+    }
+    analyticsMemoryCache = {};
+    return analyticsMemoryCache;
+  }
+
+  function pruneAnalyticsStore(store: AnalyticsStore): void {
+    const keys = Object.keys(store).sort();
+    if (keys.length > ANALYTICS_MAX_DAYS) {
+      const toRemove = keys.slice(0, keys.length - ANALYTICS_MAX_DAYS);
+      for (const k of toRemove) delete store[k];
+    }
+  }
+
+  function scheduleAnalyticsFlush(): void {
+    if (analyticsFlushTimer) return;
+    analyticsFlushTimer = setTimeout(() => {
+      analyticsFlushTimer = null;
+      if (!analyticsMemoryCache) return;
+      try {
+        pruneAnalyticsStore(analyticsMemoryCache);
+        fs.mkdirSync(ANALYTICS_DATA_DIR, { recursive: true });
+        const tmpFile = `${ANALYTICS_FILE}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(analyticsMemoryCache), 'utf8');
+        fs.renameSync(tmpFile, ANALYTICS_FILE);
+      } catch {
+        // Non-fatal disk write failure
+      }
+    }, 1500);
+  }
+
+  app.post('/api/analytics/event', (req, res) => {
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`analytics:${clientIp}`, 90, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const eventType = typeof body?.eventType === 'string' ? body.eventType : '';
+    if (
+      eventType !== 'app_open' &&
+      eventType !== 'tab_view' &&
+      eventType !== 'heartbeat' &&
+      eventType !== 'invite_share'
+    ) {
+      res.status(400).json({ error: 'Invalid eventType.' });
+      return;
+    }
+    const rawDevice = typeof body?.device === 'string' ? body.device.toLowerCase() : 'desktop';
+    const device = ALLOWED_DEVICES.has(rawDevice)
+      ? (rawDevice as 'mobile' | 'tablet' | 'desktop')
+      : 'desktop';
+    const isPwa = body?.isPwa === true;
+    const fromInvite = body?.fromInvite === true;
+    const rawScreen = typeof body?.screen === 'string' ? body.screen : '';
+    const safeScreen = rawScreen.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    const rawSid = typeof body?.sessionId === 'string' ? body.sessionId : '';
+    const safeSid = rawSid.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    const nowMs = Date.now();
+
+    pruneLiveAnalytics(nowMs);
+    if (safeSid && (liveSessions.has(safeSid) || liveSessions.size < LIVE_MAX_SESSIONS)) {
+      const existing = liveSessions.get(safeSid);
+      liveSessions.set(safeSid, {
+        lastSeenMs: nowMs,
+        device,
+        screen: safeScreen || existing?.screen || 'overview',
+        isPwa,
+      });
+    }
+
+    if (eventType === 'heartbeat') {
+      res.status(204).end();
+      return;
+    }
+
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    const store = loadAnalyticsStore();
+    if (!store[today]) {
+      store[today] = {
+        visits: 0,
+        screenViews: 0,
+        pwaLaunches: 0,
+        invitesShared: 0,
+        referralVisits: 0,
+        devices: { mobile: 0, tablet: 0, desktop: 0 },
+        screens: {},
+      };
+    }
+    const bucket = store[today];
+    if (eventType === 'app_open') {
+      bucket.visits += 1;
+      bucket.devices[device] = (bucket.devices[device] || 0) + 1;
+      if (isPwa) bucket.pwaLaunches += 1;
+      if (fromInvite) bucket.referralVisits = (bucket.referralVisits || 0) + 1;
+      recordLiveMinute(nowMs, true);
+    } else if (eventType === 'invite_share') {
+      bucket.invitesShared = (bucket.invitesShared || 0) + 1;
+      recordLiveMinute(nowMs, false);
+    } else {
+      if (!safeScreen) {
+        res.status(400).json({ error: 'Invalid screen name.' });
+        return;
+      }
+      bucket.screenViews += 1;
+      const existingKeys = Object.keys(bucket.screens);
+      if (safeScreen in bucket.screens || existingKeys.length < ANALYTICS_MAX_SCREENS) {
+        bucket.screens[safeScreen] = (bucket.screens[safeScreen] || 0) + 1;
+      }
+      recordLiveMinute(nowMs, false);
+    }
+
+    recentLiveEvents.unshift({
+      id: `${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      ts: nowMs,
+      eventType,
+      screen: safeScreen || undefined,
+      device,
+      isPwa,
+      fromInvite: eventType === 'app_open' && fromInvite ? true : undefined,
+    });
+    if (recentLiveEvents.length > LIVE_EVENT_LIMIT) {
+      recentLiveEvents.length = LIVE_EVENT_LIMIT;
+    }
+
+    scheduleAnalyticsFlush();
+    res.status(204).end();
+  });
+
+  app.get('/api/admin/analytics', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+    const rawDays = Number(req.query.days);
+    const days = rawDays === 7 || rawDays === 14 || rawDays === 30 ? rawDays : 14;
+    const store = loadAnalyticsStore();
+    const nowMs = Date.now();
+    pruneLiveAnalytics(nowMs);
+
+    const series: Array<{
+      date: string;
+      label: string;
+      visits: number;
+      screenViews: number;
+      pwaLaunches: number;
+    }> = [];
+    let totalVisits = 0;
+    let totalScreenViews = 0;
+    let totalPwaLaunches = 0;
+    let totalInvitesShared = 0;
+    let totalReferralVisits = 0;
+    let prevVisits = 0;
+    let prevScreenViews = 0;
+    const devices = { mobile: 0, tablet: 0, desktop: 0 };
+    const screenTotals: Record<string, number> = {};
+
+    const now = new Date(nowMs);
+    for (let i = days - 1; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+      const iso = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        timeZone: 'UTC',
+      });
+      const b = store[iso];
+      const visits = b?.visits || 0;
+      const screenViews = b?.screenViews || 0;
+      const pwaLaunches = b?.pwaLaunches || 0;
+      series.push({ date: iso, label, visits, screenViews, pwaLaunches });
+      totalVisits += visits;
+      totalScreenViews += screenViews;
+      totalPwaLaunches += pwaLaunches;
+      totalInvitesShared += b?.invitesShared || 0;
+      totalReferralVisits += b?.referralVisits || 0;
+      if (b?.devices) {
+        devices.mobile += b.devices.mobile || 0;
+        devices.tablet += b.devices.tablet || 0;
+        devices.desktop += b.devices.desktop || 0;
+      }
+      if (b?.screens) {
+        for (const [k, v] of Object.entries(b.screens)) {
+          screenTotals[k] = (screenTotals[k] || 0) + (v || 0);
+        }
+      }
+    }
+
+    // Previous equal-length window for honest trend comparison
+    for (let i = days * 2 - 1; i >= days; i -= 1) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+      const iso = d.toISOString().slice(0, 10);
+      const b = store[iso];
+      if (b) {
+        prevVisits += b.visits || 0;
+        prevScreenViews += b.screenViews || 0;
+      }
+    }
+
+    const topScreens = Object.entries(screenTotals)
+      .map(([screen, views]) => ({ screen, views }))
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 10);
+
+    // Live 30-minute per-minute activity series
+    const currentMinute = Math.floor(nowMs / 60_000);
+    const liveSeries: Array<{ label: string; events: number; visits: number }> = [];
+    for (let i = 29; i >= 0; i -= 1) {
+      const minKey = currentMinute - i;
+      const bucket = liveMinuteBuckets.get(minKey);
+      const t = new Date(minKey * 60_000);
+      const label = i === 0 ? 'Now' : i % 5 === 0 ? `${i}m` : t.toISOString().slice(11, 16);
+      liveSeries.push({
+        label,
+        events: bucket?.events || 0,
+        visits: bucket?.visits || 0,
+      });
+    }
+
+    const activeScreensMap: Record<string, number> = {};
+    for (const entry of liveSessions.values()) {
+      activeScreensMap[entry.screen] = (activeScreensMap[entry.screen] || 0) + 1;
+    }
+
+    res.json({
+      days,
+      generatedAtMs: nowMs,
+      totals: {
+        visits: totalVisits,
+        screenViews: totalScreenViews,
+        pwaLaunches: totalPwaLaunches,
+        invitesShared: totalInvitesShared,
+        referralVisits: totalReferralVisits,
+        prevVisits,
+        prevScreenViews,
+      },
+      live: {
+        activeNow: liveSessions.size,
+        activeScreens: Object.entries(activeScreensMap)
+          .map(([screen, count]) => ({ screen, count }))
+          .sort((a, b) => b.count - a.count),
+        eventsLast30m: liveSeries.reduce((s, x) => s + x.events, 0),
+        liveSeries,
+        recentEvents: recentLiveEvents.slice(0, 16),
+      },
+      devices,
+      topScreens,
+      series,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Admin Storage Observability & Analytics API
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/storage/observability', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const startedAt = Date.now();
+    let diskFreeBytes: number | null = null;
+    let diskTotalBytes: number | null = null;
+    try {
+      const sfs = await fs.promises.statfs(laptopDb.dbDir);
+      diskFreeBytes = Number(sfs.bavail) * Number(sfs.bsize);
+      diskTotalBytes = Number(sfs.blocks) * Number(sfs.bsize);
+    } catch {
+      // Ignore statfs error on restricted mounts
+    }
+
+    const [mediaScan, analyticsScan, chunkDirs] = await Promise.all([
+      scanDirectoryFiles(SOCIAL_MEDIA_DIR),
+      scanDirectoryFiles(ANALYTICS_DATA_DIR),
+      scanChunkDirectories(SOCIAL_CHUNKS_DIR),
+    ]);
+
+    const collectionStats = laptopDb.getCollectionTelemetry();
+    const referencedMediaIds = laptopDb.collectReferencedMediaIds();
+    const existingHistory = loadStorageHistory(ANALYTICS_DATA_DIR);
+
+    const report = buildStorageObservabilityReport({
+      nowMs: Date.now(),
+      scanDurationMs: Date.now() - startedAt,
+      filesystem: {
+        dbDir: laptopDb.dbDir,
+        collectionsDir: path.resolve(laptopDb.dbDir, 'collections'),
+        mediaDir: SOCIAL_MEDIA_DIR,
+        analyticsDir: ANALYTICS_DATA_DIR,
+        diskTotalBytes,
+        diskFreeBytes,
+      },
+      collectionStats,
+      mediaFiles: mediaScan.files,
+      referencedMediaIds,
+      chunkDirs,
+      analyticsBytes: analyticsScan.totalBytes,
+      history: existingHistory,
+    });
+
+    await saveStorageHistory(ANALYTICS_DATA_DIR, report.history).catch(() => {});
+    res.json(report);
+  });
+
+  app.post('/api/admin/storage/cleanup-chunks', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const rawHours = Number(req.body?.minAgeHours);
+    const minAgeHours = Number.isFinite(rawHours) ? Math.min(168, Math.max(1, Math.round(rawHours))) : 1;
+    const result = await purgeStaleChunkDirectories(SOCIAL_CHUNKS_DIR, minAgeHours);
+    res.json({ ok: true, ...result });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Admin Source Code Explorer & Real Bug/Attack/Malicious Scanner API
+  // ---------------------------------------------------------------------------
+  let codeTypecheckInFlight = false;
+
+  app.get('/api/admin/code/analytics', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const { report } = buildCodeAnalyticsReport(process.cwd());
+    res.json(report);
+  });
+
+  app.get('/api/admin/code/file', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+    const result = readAllowlistedSourceFile(process.cwd(), requestedPath);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/code/typecheck', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+    if (codeTypecheckInFlight) {
+      res.status(429).json({ error: 'A TypeScript compiler check is already running.' });
+      return;
+    }
+
+    codeTypecheckInFlight = true;
+    const startedAt = Date.now();
+    try {
+      const tscBin = path.resolve(
+        process.cwd(),
+        'node_modules',
+        '.bin',
+        process.platform === 'win32' ? 'tsc.cmd' : 'tsc'
+      );
+      if (!fs.existsSync(tscBin)) {
+        res.status(404).json({ error: 'TypeScript compiler binary not found in workspace.' });
+        return;
+      }
+
+      try {
+        await execFileAsync(tscBin, ['--noEmit', '--pretty', 'false'], {
+          cwd: process.cwd(),
+          timeout: 20_000,
+          maxBuffer: 512 * 1024,
+        });
+        res.json({
+          ok: true,
+          errorCount: 0,
+          durationMs: Date.now() - startedAt,
+          diagnostics: [],
+          checkedAtMs: Date.now(),
+        });
+      } catch (err) {
+        const execErr = err as { stdout?: string; stderr?: string };
+        const rawOut = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim();
+        const lines = rawOut
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 40);
+        res.json({
+          ok: false,
+          errorCount: lines.length,
+          durationMs: Date.now() - startedAt,
+          diagnostics: lines,
+          checkedAtMs: Date.now(),
+        });
+      }
+    } finally {
+      codeTypecheckInFlight = false;
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Live Stock Market Analytics Proxy (Taiwan, Philippines & Global markets)
+  // ---------------------------------------------------------------------------
+  const STOCK_SYMBOL_RE = /^[A-Z0-9^.=_-]{1,20}$/;
+  const STOCK_RANGE_MAP: Record<string, { range: string; interval: string; ttlMs: number }> = {
+    '1d': { range: '1d', interval: '5m', ttlMs: 30_000 },
+    '5d': { range: '5d', interval: '15m', ttlMs: 60_000 },
+    'quote': { range: '5d', interval: '1d', ttlMs: 45_000 },
+    '1mo': { range: '1mo', interval: '1d', ttlMs: 120_000 },
+    '3mo': { range: '3mo', interval: '1d', ttlMs: 120_000 },
+    '6mo': { range: '6mo', interval: '1d', ttlMs: 180_000 },
+    '1y': { range: '1y', interval: '1d', ttlMs: 300_000 },
+    '5y': { range: '5y', interval: '1wk', ttlMs: 600_000 },
+  };
+  const stockCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+  // ---------------------------------------------------------------------------
+  // Admin Server System & Free Self-Hosted Laptop Server API
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/server/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    let diskFreeBytes: number | null = null;
+    let diskTotalBytes: number | null = null;
+    try {
+      const sfs = await fs.promises.statfs(laptopDb.dbDir);
+      diskFreeBytes = Number(sfs.bavail) * Number(sfs.bsize);
+      diskTotalBytes = Number(sfs.blocks) * Number(sfs.bsize);
+    } catch {
+      // Ignore statfs error on restricted mounts
+    }
+
+    const dbAccess = checkDirectoryWritable(laptopDb.dbDir);
+    const mediaAccess = checkDirectoryWritable(SOCIAL_MEDIA_DIR);
+    const twilioReady = getTwilioReadiness();
+    const geminiConfigured = Boolean(
+      process.env.GEMINI_API_KEY?.trim() &&
+        process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
+    );
+    const firebaseProjectConfigured = Boolean(
+      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim() ||
+        fs.existsSync(path.resolve(process.cwd(), 'firebase-applet-config.json'))
+    );
+
+    const services: ServiceReadinessItem[] = [
+      {
+        id: 'laptop-db',
+        label: 'Laptop Database',
+        status: dbAccess.writable ? 'online' : dbAccess.exists ? 'degraded' : 'offline',
+        detail: 'Stores Personal Ledger, Couples 365 & Community data on local disk.',
+        value: dbAccess.writable ? 'Read/Write' : dbAccess.exists ? 'Read-only' : 'Missing',
+      },
+      {
+        id: 'media-vault',
+        label: 'Media Vault Storage',
+        status: mediaAccess.writable ? 'online' : mediaAccess.exists ? 'degraded' : 'offline',
+        detail: 'Stores permanent photos, videos, audio, and documents on local disk.',
+        value: mediaAccess.writable ? 'Read/Write' : mediaAccess.exists ? 'Read-only' : 'Missing',
+      },
+      {
+        id: 'google-auth',
+        label: 'Google Sign-In Verifier',
+        status: firebaseProjectConfigured ? 'online' : 'degraded',
+        detail: 'Verifies free Google Sign-In tokens against Google public certificates.',
+        value: firebaseProjectConfigured ? 'Ready' : 'Needs config',
+      },
+      {
+        id: 'fx-rates',
+        label: 'Live FX & Market Engine',
+        status: 'online',
+        detail: cachedRate
+          ? `Cached ${cachedRate.provider} rate active (TWD → PHP ${cachedRate.rate}).`
+          : 'Live fetcher ready; populates on first market request.',
+        value: cachedRate ? 'Cached' : 'Standby',
+      },
+      {
+        id: 'web-push',
+        label: 'Web Push Notifications',
+        status: vapidConfigured ? 'online' : 'degraded',
+        detail: 'Sends background alerts using local VAPID P-256 keys.',
+        value: vapidConfigured ? 'Active' : 'Disabled',
+      },
+      {
+        id: 'gemini-ai',
+        label: 'AI Quick-Log Proxy',
+        status: geminiConfigured ? 'online' : 'degraded',
+        detail: 'Server-side AI assistant route (optional; core app works free without it).',
+        value: geminiConfigured ? 'Configured' : 'Not set',
+      },
+      {
+        id: 'sms-otp',
+        label: 'SMS Phone Verification',
+        status: twilioReady.smsConfigured ? 'online' : 'degraded',
+        detail: 'Optional SMS verification provider (Google Sign-In stays free without it).',
+        value: twilioReady.smsConfigured ? 'Configured' : 'Optional',
+      },
+    ];
+
+    const report = buildServerSystemReport({
+      port: PORT,
+      isProduction,
+      dbDir: laptopDb.dbDir,
+      mediaDir: SOCIAL_MEDIA_DIR,
+      diskTotalBytes,
+      diskFreeBytes,
+      tracker: serverTelemetry,
+      services,
+      tunnel: getTunnelStatus(),
+      gitUpdate: await getGitUpdateStatus(),
+    });
+    res.json(report);
+  });
+
+  app.post('/api/admin/server/action', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginAdminRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    if (action === 'flush_caches') {
+      const hadRate = Boolean(cachedRate);
+      const clearedStocks = stockCache.size;
+      cachedRate = null;
+      stockCache.clear();
+      const message = `Cleared ${clearedStocks} market cache entr${clearedStocks === 1 ? 'y' : 'ies'}${hadRate ? ' and FX rate cache' : ''}.`;
+      serverTelemetry.recordLog('action', 'cache', message);
+      res.json({ ok: true, action, message });
+      return;
+    }
+    if (action === 'reset_metrics') {
+      serverTelemetry.reset();
+      const message = 'HTTP request telemetry window and latency counters reset.';
+      serverTelemetry.recordLog('action', 'metrics', message);
+      res.json({ ok: true, action, message });
+      return;
+    }
+    if (action === 'clear_logs') {
+      serverTelemetry.clearLogs();
+      res.json({ ok: true, action, message: 'Server console log view cleared.' });
+      return;
+    }
+    if (action === 'verify_storage') {
+      const dbOk = checkDirectoryWritable(laptopDb.dbDir).writable;
+      const mediaOk = checkDirectoryWritable(SOCIAL_MEDIA_DIR).writable;
+      const chunksOk = checkDirectoryWritable(SOCIAL_CHUNKS_DIR).writable;
+      const message =
+        dbOk && mediaOk
+          ? 'Verified laptop database, media vault, and upload staging are writable.'
+          : 'One or more storage directories are not writable.';
+      serverTelemetry.recordLog(dbOk && mediaOk ? 'info' : 'error', 'storage', message);
+      res.json({
+        ok: dbOk && mediaOk,
+        action,
+        checks: { dbWritable: dbOk, mediaWritable: mediaOk, chunksWritable: chunksOk },
+        message,
+      });
+      return;
+    }
+    if (action === 'self_check') {
+      const dbOk = checkDirectoryWritable(laptopDb.dbDir).writable;
+      const mediaOk = checkDirectoryWritable(SOCIAL_MEDIA_DIR).writable;
+      const distOk = fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html'));
+      const rssMB = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
+      const collectionStats = laptopDb.getCollectionTelemetry();
+      const totalRecords = collectionStats.reduce((sum, c) => sum + c.recordCount, 0);
+      serverTelemetry.recordLog(
+        dbOk && mediaOk ? 'action' : 'warn',
+        'check',
+        `Self-check: Node ${process.version} · DB ${dbOk ? 'OK' : 'ERR'} (${totalRecords} records) · Media ${mediaOk ? 'OK' : 'ERR'} · Prod build ${distOk ? 'ready' : 'missing'} · RSS ${rssMB}MB`
+      );
+      res.json({
+        ok: dbOk && mediaOk,
+        action,
+        message: `Self-check complete: DB ${dbOk ? 'writable' : 'error'} (${totalRecords} records), Media ${mediaOk ? 'writable' : 'error'}, RSS ${rssMB}MB.`,
+      });
+      return;
+    }
+    if (action === 'build_client') {
+      if (serverBuildInFlight) {
+        res.status(429).json({ error: 'A production build or update is already running.' });
+        return;
+      }
+      serverBuildInFlight = true;
+      serverTelemetry.recordLog('action', 'build', 'Starting in-console production build (vite build)...');
+      try {
+        const result = await runViteClientBuild();
+        if (!result.ok) {
+          const message = result.missingVite
+            ? result.error || 'Vite compiler binary not found in workspace.'
+            : `Build failed: ${result.error || 'Build failed.'}`;
+          serverTelemetry.recordLog('error', 'build', message);
+          res.status(result.missingVite ? 404 : 500).json({ ok: false, action, error: message });
+          return;
+        }
+        const message = `Production build succeeded (${(result.durationMs / 1000).toFixed(1)}s): ${result.summary}`;
+        serverTelemetry.recordLog('action', 'build', message);
+        res.json({ ok: true, action, durationMs: result.durationMs, message });
+      } finally {
+        serverBuildInFlight = false;
+      }
+      return;
+    }
+    if (action === 'pull_and_rebuild') {
+      if (serverBuildInFlight) {
+        res.status(429).json({ error: 'A production build or update is already running.' });
+        return;
+      }
+      const gitBin = detectGitBinary();
+      if (!gitBin) {
+        const error = 'Git is not installed on this computer yet. Install Git once to pull updates from GitHub.';
+        serverTelemetry.recordLog('warn', 'git', error);
+        res.status(400).json({ ok: false, action, error });
+        return;
+      }
+      if (!isSafeGitDirectory(process.cwd())) {
+        const error =
+          'This folder is not connected to a GitHub repository (.git folder missing). Clone your GitHub repo on your laptop to enable one-click updates.';
+        serverTelemetry.recordLog('warn', 'git', error);
+        res.status(400).json({ ok: false, action, error });
+        return;
+      }
+      serverBuildInFlight = true;
+      try {
+        let hasOrigin = false;
+        try {
+          const { stdout: remoteOut } = await execFileAsync(
+            gitBin,
+            ['remote', 'get-url', 'origin'],
+            { cwd: process.cwd(), timeout: 5_000, maxBuffer: 64 * 1024 }
+          );
+          hasOrigin = Boolean(remoteOut.trim());
+        } catch {
+          hasOrigin = false;
+        }
+        if (!hasOrigin) {
+          const error = 'No GitHub origin remote is configured for this folder yet.';
+          serverTelemetry.recordLog('warn', 'git', error);
+          res.status(400).json({ ok: false, action, error });
+          return;
+        }
+        serverTelemetry.recordLog('action', 'git', 'Pulling latest code from GitHub (fast-forward only; data folder untouched)...');
+        let pullResult: { updated: boolean; summary: string };
+        try {
+          const { stdout, stderr } = await execFileAsync(
+            gitBin,
+            ['pull', '--ff-only', 'origin'],
+            { cwd: process.cwd(), timeout: 60_000, maxBuffer: 1024 * 1024 }
+          );
+          pullResult = parseGitPullSummary(stdout, stderr);
+          serverTelemetry.recordLog('action', 'git', `Git pull complete: ${pullResult.summary}`);
+        } catch (err) {
+          const execErr = err as { stderr?: string; stdout?: string; message?: string };
+          const rawErr =
+            (execErr.stderr || execErr.stdout || execErr.message || 'Git pull failed.')
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .slice(-1)[0] || 'Git pull failed.';
+          const error = `Git pull failed: ${rawErr.slice(0, 180)}`;
+          serverTelemetry.recordLog('error', 'git', error);
+          res.status(500).json({ ok: false, action, error });
+          return;
+        }
+
+        const buildResult = await runViteClientBuild();
+        if (!buildResult.ok) {
+          const error = `Code pulled (${pullResult.summary}), but rebuild failed: ${buildResult.error || 'Unknown error.'}`;
+          serverTelemetry.recordLog('error', 'build', error);
+          res.status(500).json({ ok: false, action, error });
+          return;
+        }
+
+        const message = pullResult.updated
+          ? `Updated (${pullResult.summary}) & rebuilt in ${(buildResult.durationMs / 1000).toFixed(1)}s. Your data folder is untouched. Restart the .bat server once if backend files changed.`
+          : `Already up to date & rebuilt in ${(buildResult.durationMs / 1000).toFixed(1)}s. Your data folder is untouched.`;
+        serverTelemetry.recordLog('action', 'build', message);
+        res.json({
+          ok: true,
+          action,
+          updated: pullResult.updated,
+          durationMs: buildResult.durationMs,
+          gitUpdate: await getGitUpdateStatus(),
+          message,
+        });
+      } finally {
+        serverBuildInFlight = false;
+      }
+      return;
+    }
+    if (action === 'start_tunnel') {
+      const started = startManagedTunnel();
+      if (!started.ok) {
+        res.status(400).json({
+          ok: false,
+          action,
+          tunnel: getTunnelStatus(),
+          error: started.error || 'Could not start free public HTTPS tunnel.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        action,
+        tunnel: getTunnelStatus(),
+        message: started.alreadyRunning
+          ? 'Free public HTTPS tunnel is already running.'
+          : 'Starting free Cloudflare Quick Tunnel...',
+      });
+      return;
+    }
+    if (action === 'stop_tunnel') {
+      stopManagedTunnel('Free public HTTPS tunnel stopped by administrator.');
+      tunnelState.lastError = null;
+      res.json({
+        ok: true,
+        action,
+        tunnel: getTunnelStatus(),
+        message: 'Free public HTTPS tunnel stopped.',
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported server action.' });
+  });
+
+  app.get('/api/admin/server/launcher', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const adminId = await verifyAdminSessionUser(req);
+    if (!adminId.ok || !adminId.uid) {
+      res.status(403).json({ error: 'Administrator session required.' });
+      return;
+    }
+    const tokenCheck = verifyAdminBearerToken(req, adminId.uid);
+    if (!tokenCheck.valid) {
+      res.status(401).json({ error: 'Admin Console password session required.' });
+      return;
+    }
+
+    const script = buildWindowsLauncherScript({
+      dbDriveDir: 'D:\\BudgetLedger-Data',
+      port: PORT,
+    });
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="start-budgetledger-server.bat"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(script);
+  });
+
+  function getStockCache<T>(key: string): T | null {
+    const entry = stockCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      stockCache.delete(key);
+      return null;
+    }
+    return entry.payload as T;
+  }
+
+  function setStockCache(key: string, payload: unknown, ttlMs: number): void {
+    if (stockCache.size > 400) {
+      const oldestKey = stockCache.keys().next().value;
+      if (oldestKey) stockCache.delete(oldestKey);
+    }
+    stockCache.set(key, { expiresAt: Date.now() + ttlMs, payload });
+  }
+
+  function formatStockDateLabel(tsMs: number, rangeKey: string, timezone?: string): string {
+    try {
+      const dt = new Date(tsMs);
+      const tz = timezone || 'UTC';
+      if (rangeKey === '1d') {
+        return dt.toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+          timeZone: tz,
+        });
+      }
+      if (rangeKey === '5d') {
+        return dt.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          timeZone: tz,
+        }) + ' ' + dt.toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+          timeZone: tz,
+        });
+      }
+      if (rangeKey === '5y') {
+        return dt.toLocaleDateString('en-US', {
+          month: 'short',
+          year: '2-digit',
+          timeZone: tz,
+        });
+      }
+      return dt.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        timeZone: tz,
+      });
+    } catch {
+      return new Date(tsMs).toISOString().slice(0, 10);
+    }
+  }
+
+  async function fetchYahooChart(symbol: string, rangeKey: string): Promise<{
+    meta: {
+      symbol: string;
+      shortName: string;
+      longName?: string;
+      currency: string;
+      exchangeName: string;
+      instrumentType?: string;
+      price: number;
+      previousClose: number;
+      regularMarketDayHigh?: number;
+      regularMarketDayLow?: number;
+      regularMarketVolume?: number;
+      fiftyTwoWeekHigh?: number;
+      fiftyTwoWeekLow?: number;
+      regularMarketTime?: number;
+    };
+    candles: Array<{
+      ts: number;
+      dateLabel: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>;
+  } | null> {
+    const cfg = STOCK_RANGE_MAP[rangeKey] || STOCK_RANGE_MAP['6mo'];
+    const cacheKey = `chart:${symbol}:${rangeKey}`;
+    const cached = getStockCache<ReturnType<typeof fetchYahooChart> extends Promise<infer R> ? NonNullable<R> : never>(cacheKey);
+    if (cached) return cached;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+        symbol
+      )}?range=${cfg.range}&interval=${cfg.interval}&includePrePost=false`;
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; BudgetLedger/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as {
+        chart?: {
+          result?: Array<{
+            meta?: Record<string, unknown>;
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const result = json.chart?.result?.[0];
+      const rawMeta = result?.meta;
+      if (!result || !rawMeta) return null;
+
+      const timestamps = Array.isArray(result.timestamp) ? result.timestamp : [];
+      const quote = result.indicators?.quote?.[0] || {};
+      const opens = Array.isArray(quote.open) ? quote.open : [];
+      const highs = Array.isArray(quote.high) ? quote.high : [];
+      const lows = Array.isArray(quote.low) ? quote.low : [];
+      const closes = Array.isArray(quote.close) ? quote.close : [];
+      const volumes = Array.isArray(quote.volume) ? quote.volume : [];
+      const timezone = typeof rawMeta.exchangeTimezoneName === 'string' ? rawMeta.exchangeTimezoneName : 'UTC';
+
+      const candles: Array<{
+        ts: number;
+        dateLabel: string;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+      }> = [];
+
+      for (let i = 0; i < timestamps.length; i += 1) {
+        const closeVal = closes[i];
+        const tsSec = timestamps[i];
+        if (typeof closeVal !== 'number' || !Number.isFinite(closeVal) || typeof tsSec !== 'number') {
+          continue;
+        }
+        const openVal = typeof opens[i] === 'number' && Number.isFinite(opens[i]) ? (opens[i] as number) : closeVal;
+        const highVal = typeof highs[i] === 'number' && Number.isFinite(highs[i]) ? (highs[i] as number) : closeVal;
+        const lowVal = typeof lows[i] === 'number' && Number.isFinite(lows[i]) ? (lows[i] as number) : closeVal;
+        const volVal = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]) ? (volumes[i] as number) : 0;
+        const tsMs = tsSec * 1000;
+        candles.push({
+          ts: tsMs,
+          dateLabel: formatStockDateLabel(tsMs, cfg.range, timezone),
+          open: Number(openVal.toFixed(4)),
+          high: Number(highVal.toFixed(4)),
+          low: Number(lowVal.toFixed(4)),
+          close: Number(closeVal.toFixed(4)),
+          volume: Math.max(0, Math.round(volVal)),
+        });
+      }
+
+      const regularPrice = Number(rawMeta.regularMarketPrice ?? (candles.at(-1)?.close ?? 0));
+      const prevClose = Number(
+        rawMeta.chartPreviousClose ?? rawMeta.previousClose ?? (candles[0]?.close ?? regularPrice)
+      );
+      const out = {
+        meta: {
+          symbol: String(rawMeta.symbol || symbol),
+          shortName: String(rawMeta.shortName || rawMeta.longName || rawMeta.symbol || symbol),
+          longName: typeof rawMeta.longName === 'string' ? rawMeta.longName : undefined,
+          currency: String(rawMeta.currency || 'USD'),
+          exchangeName: String(rawMeta.fullExchangeName || rawMeta.exchangeName || ''),
+          instrumentType: typeof rawMeta.instrumentType === 'string' ? rawMeta.instrumentType : undefined,
+          price: Number.isFinite(regularPrice) ? regularPrice : 0,
+          previousClose: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : regularPrice,
+          regularMarketDayHigh:
+            typeof rawMeta.regularMarketDayHigh === 'number' ? rawMeta.regularMarketDayHigh : undefined,
+          regularMarketDayLow:
+            typeof rawMeta.regularMarketDayLow === 'number' ? rawMeta.regularMarketDayLow : undefined,
+          regularMarketVolume:
+            typeof rawMeta.regularMarketVolume === 'number' ? rawMeta.regularMarketVolume : undefined,
+          fiftyTwoWeekHigh:
+            typeof rawMeta.fiftyTwoWeekHigh === 'number' ? rawMeta.fiftyTwoWeekHigh : undefined,
+          fiftyTwoWeekLow:
+            typeof rawMeta.fiftyTwoWeekLow === 'number' ? rawMeta.fiftyTwoWeekLow : undefined,
+          regularMarketTime:
+            typeof rawMeta.regularMarketTime === 'number' ? rawMeta.regularMarketTime * 1000 : undefined,
+        },
+        candles,
+      };
+      setStockCache(cacheKey, out, cfg.ttlMs);
+      return out;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  app.get('/api/stocks/quote', async (req, res) => {
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`stocks_quote:${clientIp}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+      return;
+    }
+    const raw = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+    const symbols = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => STOCK_SYMBOL_RE.test(s))
+      )
+    ).slice(0, 20);
+    if (symbols.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid stock symbol.' });
+      return;
+    }
+
+    const results = await Promise.all(
+      symbols.map(async (sym) => {
+        const data = await fetchYahooChart(sym, 'quote');
+        if (!data) return null;
+        const { meta, candles } = data;
+        const lastCandle = candles.at(-1);
+        const prevCandle = candles.length >= 2 ? candles[candles.length - 2] : undefined;
+        const price = meta.price || lastCandle?.close || 0;
+        const previousClose = prevCandle?.close || meta.previousClose || price;
+        const change = price - previousClose;
+        const changePct = previousClose > 0 ? (change / previousClose) * 100 : 0;
+        return {
+          symbol: meta.symbol,
+          shortName: meta.shortName,
+          currency: meta.currency,
+          exchange: meta.exchangeName,
+          price: Number(price.toFixed(4)),
+          previousClose: Number(previousClose.toFixed(4)),
+          change: Number(change.toFixed(4)),
+          changePct: Number(changePct.toFixed(2)),
+          dayHigh: meta.regularMarketDayHigh ?? lastCandle?.high ?? price,
+          dayLow: meta.regularMarketDayLow ?? lastCandle?.low ?? price,
+          volume: meta.regularMarketVolume ?? lastCandle?.volume ?? 0,
+          fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh,
+          fiftyTwoWeekLow: meta.fiftyTwoWeekLow,
+          marketTime: meta.regularMarketTime,
+        };
+      })
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      quotes: results.filter((q): q is NonNullable<typeof q> => q !== null),
+      updatedAtMs: Date.now(),
+    });
+  });
+
+  app.get('/api/stocks/chart', async (req, res) => {
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`stocks_chart:${clientIp}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+      return;
+    }
+    const symbol = (typeof req.query.symbol === 'string' ? req.query.symbol : '').trim().toUpperCase();
+    const rawRange = (typeof req.query.range === 'string' ? req.query.range : '6mo').trim().toLowerCase();
+    if (!STOCK_SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Invalid stock symbol.' });
+      return;
+    }
+    const rangeKey = rawRange !== 'quote' && STOCK_RANGE_MAP[rawRange] ? rawRange : '6mo';
+    const data = await fetchYahooChart(symbol, rangeKey);
+    if (!data) {
+      res.status(404).json({ error: `Could not load market data for ${symbol}.` });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...data, range: rangeKey, updatedAtMs: Date.now() });
+  });
+
+  app.get('/api/stocks/search', async (req, res) => {
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`stocks_search:${clientIp}`, 40, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 48);
+    if (q.length < 1) {
+      res.json({ results: [] });
+      return;
+    }
+    const cacheKey = `search:${q.toLowerCase()}`;
+    const cached = getStockCache<Array<Record<string, string>>>(cacheKey);
+    if (cached) {
+      res.json({ results: cached });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+        q
+      )}&quotesCount=10&newsCount=0&enableFuzzyQuery=true`;
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; BudgetLedger/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (!resp.ok) {
+        res.status(502).json({ error: 'Symbol search temporarily unavailable.' });
+        return;
+      }
+      const json = (await resp.json()) as {
+        quotes?: Array<Record<string, unknown>>;
+      };
+      const results = (json.quotes || [])
+        .filter((item) => {
+          const sym = typeof item.symbol === 'string' ? item.symbol : '';
+          const qt = typeof item.quoteType === 'string' ? item.quoteType : '';
+          return (
+            STOCK_SYMBOL_RE.test(sym) &&
+            (qt === 'EQUITY' || qt === 'ETF' || qt === 'INDEX' || qt === 'MUTUALFUND' || qt === 'CURRENCY')
+          );
+        })
+        .slice(0, 10)
+        .map((item) => ({
+          symbol: String(item.symbol),
+          shortName: String(item.shortname || item.longname || item.symbol),
+          exchange: String(item.exchDisp || item.exchange || ''),
+          type: String(item.typeDisp || item.quoteType || ''),
+        }));
+      setStockCache(cacheKey, results, 120_000);
+      res.json({ results });
+    } catch {
+      res.status(502).json({ error: 'Symbol search temporarily unavailable.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/stocks/ai-analyst', async (req, res) => {
+    const clientIp = getClientKey(req);
+    if (!checkApiRateLimit(`stocks_ai:${clientIp}`, 15, 60_000)) {
+      res.status(429).json({ error: 'Too many analysis requests. Please wait a minute and try again.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'AI analysis needs a Gemini API key configured in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const symbol = (typeof body.symbol === 'string' ? body.symbol : '').trim().toUpperCase();
+    const rawRange = (typeof body.range === 'string' ? body.range : '6mo').trim().toLowerCase();
+    const question = (typeof body.question === 'string' ? body.question : '').trim().slice(0, 400);
+
+    if (!STOCK_SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Please select a valid stock symbol first.' });
+      return;
+    }
+
+    const rangeKey = rawRange !== 'quote' && STOCK_RANGE_MAP[rawRange] ? rawRange : '6mo';
+
+    // Optional holding context (strictly sanitized numbers)
+    let positionContext = 'None logged';
+    if (body.position && typeof body.position === 'object') {
+      const pos = body.position as Record<string, unknown>;
+      const shares = Number(pos.shares);
+      const avgCost = Number(pos.avgCost);
+      const posCurrency = typeof pos.currency === 'string' ? pos.currency.trim().slice(0, 8) : '';
+      if (Number.isFinite(shares) && shares > 0 && Number.isFinite(avgCost) && avgCost >= 0) {
+        positionContext = `${shares} shares at avg cost ${avgCost.toFixed(2)} ${posCurrency}`.trim();
+      }
+    }
+
+    // Fetch verified live market data server-side so the model always reasons over real numbers
+    const chartData = await fetchYahooChart(symbol, rangeKey);
+    if (!chartData || chartData.candles.length < 2) {
+      res.status(404).json({ error: `Could not load live market bars for ${symbol} to analyze.` });
+      return;
+    }
+
+    const { meta, candles } = chartData;
+    const closes = candles.map((c) => c.close);
+    const calcSma = (period: number): number | null => {
+      if (closes.length < period) return null;
+      const slice = closes.slice(-period);
+      return Number((slice.reduce((a, b) => a + b, 0) / period).toFixed(4));
+    };
+    const calcEmaSeries = (values: number[], period: number): Array<number | null> => {
+      const out: Array<number | null> = new Array(values.length).fill(null);
+      if (values.length < period) return out;
+      let prev = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+      out[period - 1] = prev;
+      const k = 2 / (period + 1);
+      for (let i = period; i < values.length; i += 1) {
+        prev = values[i] * k + prev * (1 - k);
+        out[i] = prev;
+      }
+      return out;
+    };
+    const calcRsi = (period = 14): number | null => {
+      if (closes.length <= period) return null;
+      let gains = 0;
+      let losses = 0;
+      for (let i = 1; i <= period; i += 1) {
+        const d = closes[i] - closes[i - 1];
+        if (d >= 0) gains += d;
+        else losses += -d;
+      }
+      let avgG = gains / period;
+      let avgL = losses / period;
+      for (let i = period + 1; i < closes.length; i += 1) {
+        const d = closes[i] - closes[i - 1];
+        avgG = (avgG * (period - 1) + (d > 0 ? d : 0)) / period;
+        avgL = (avgL * (period - 1) + (d < 0 ? -d : 0)) / period;
+      }
+      return avgL === 0 ? 100 : Number((100 - 100 / (1 + avgG / avgL)).toFixed(2));
+    };
+
+    const ema12 = calcEmaSeries(closes, 12);
+    const ema26 = calcEmaSeries(closes, 26);
+    const macdDense: number[] = [];
+    for (let i = 0; i < closes.length; i += 1) {
+      if (ema12[i] !== null && ema26[i] !== null) macdDense.push((ema12[i] as number) - (ema26[i] as number));
+    }
+    const sigSeries = calcEmaSeries(macdDense, 9);
+    const lastMacd = macdDense.at(-1) ?? null;
+    const lastSig = sigSeries.at(-1) ?? null;
+    const lastHist = lastMacd !== null && lastSig !== null ? Number((lastMacd - lastSig).toFixed(4)) : null;
+
+    const sma20 = calcSma(20);
+    const sma50 = calcSma(50);
+    const sma200 = calcSma(200);
+    const rsi14 = calcRsi(14);
+
+    const firstClose = closes[0];
+    const lastClose = meta.price || closes[closes.length - 1];
+    const periodReturnPct = firstClose > 0 ? Number((((lastClose - firstClose) / firstClose) * 100).toFixed(2)) : 0;
+
+    let peak = closes[0];
+    let maxDd = 0;
+    let periodHigh = candles[0].high || closes[0];
+    let periodLow = candles[0].low || closes[0];
+    const returns: number[] = [];
+    for (let i = 0; i < candles.length; i += 1) {
+      const c = candles[i];
+      if (c.high > periodHigh) periodHigh = c.high;
+      if (c.low > 0 && c.low < periodLow) periodLow = c.low;
+      if (c.close > peak) peak = c.close;
+      if (peak > 0) {
+        const dd = ((c.close - peak) / peak) * 100;
+        if (dd < maxDd) maxDd = dd;
+      }
+      if (i > 0 && closes[i - 1] > 0) returns.push((closes[i] - closes[i - 1]) / closes[i - 1]);
+    }
+    let volAnnPct = 0;
+    if (returns.length >= 2) {
+      const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+      const variance = returns.reduce((a, b) => a + (b - mean) ** 2, 0) / (returns.length - 1);
+      const factor = rangeKey === '5y' ? Math.sqrt(52) : rangeKey === '1d' ? Math.sqrt(78 * 252) : rangeKey === '5d' ? Math.sqrt(26 * 252) : Math.sqrt(252);
+      volAnnPct = Number((Math.sqrt(variance) * factor * 100).toFixed(2));
+    }
+
+    const avgVolume = Math.round(candles.reduce((s, c) => s + Math.max(0, c.volume || 0), 0) / candles.length);
+    const recentBars = candles.slice(-10).map((c) => `${c.dateLabel}: O=${c.open} H=${c.high} L=${c.low} C=${c.close} V=${c.volume}`);
+
+    const snapshot = [
+      `Symbol: ${meta.symbol} (${meta.longName || meta.shortName})`,
+      `Exchange: ${meta.exchangeName || 'N/A'} | Currency: ${meta.currency}`,
+      `Current/Last Price: ${lastClose}`,
+      `Chart Timeframe: ${rangeKey.toUpperCase()} (${candles.length} bars)`,
+      `Period Return (${rangeKey.toUpperCase()}): ${periodReturnPct}%`,
+      `Period Low / High: ${periodLow} / ${periodHigh}`,
+      `52W Low / High: ${meta.fiftyTwoWeekLow ?? 'N/A'} / ${meta.fiftyTwoWeekHigh ?? 'N/A'}`,
+      `SMA 20: ${sma20 ?? 'N/A'} | SMA 50: ${sma50 ?? 'N/A'} | SMA 200: ${sma200 ?? 'N/A'}`,
+      `RSI (14): ${rsi14 ?? 'N/A'}`,
+      `MACD: ${lastMacd !== null ? lastMacd.toFixed(4) : 'N/A'} | Signal: ${lastSig !== null ? lastSig.toFixed(4) : 'N/A'} | Hist: ${lastHist ?? 'N/A'}`,
+      `Annualized Volatility: ${volAnnPct}% | Max Drawdown: ${maxDd.toFixed(2)}%`,
+      `Average Bar Volume: ${avgVolume} | Latest Volume: ${meta.regularMarketVolume ?? candles.at(-1)?.volume ?? 0}`,
+      `User's Logged Position: ${positionContext}`,
+      `Recent 10 bars:\n${recentBars.join('\n')}`,
+    ].join('\n');
+
+    const promptText = question
+      ? `User question: "${question}"\n\nLive market snapshot:\n${snapshot}`
+      : `Provide a clear, balanced technical decision breakdown and practical risk-managed tips for this symbol.\n\nLive market snapshot:\n${snapshot}`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        store: false,
+        system_instruction:
+          'You are a disciplined, objective equity market research analyst inside a personal finance app. ' +
+          'Base EVERY number, moving average, RSI reading, support/resistance estimate, and percentage strictly on the live market snapshot provided—never invent prices, earnings, or news events that are not in the snapshot. ' +
+          'Be practical, concise, and clear for everyday investors deciding whether to enter, hold, trim, or wait. ' +
+          'Avoid hype, guaranteed returns, or reckless buy/sell commands. Always frame stance responsibly as Constructive, Neutral / Wait, or Cautious with concrete risk-management tips (like DCA, position sizing, confirmation, or invalidation levels). ' +
+          'Return valid JSON matching the requested schema.',
+        input: promptText,
+        generation_config: { temperature: 0.4 },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              stance: {
+                type: 'string',
+                enum: ['Constructive', 'Neutral / Wait', 'Cautious'],
+              },
+              confidence: {
+                type: 'string',
+                enum: ['High', 'Moderate', 'Low'],
+              },
+              headline: { type: 'string' },
+              answer: { type: 'string' },
+              bullCase: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              bearCase: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              keyLevels: {
+                type: 'object',
+                properties: {
+                  support: { type: 'string' },
+                  resistance: { type: 'string' },
+                  invalidation: { type: 'string' },
+                },
+                required: ['support', 'resistance', 'invalidation'],
+              },
+              actionTips: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              disclaimer: { type: 'string' },
+            },
+            required: [
+              'stance',
+              'confidence',
+              'headline',
+              'answer',
+              'bullCase',
+              'bearCase',
+              'keyLevels',
+              'actionTips',
+              'disclaimer',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'The analyst returned an empty response. Please try again.' });
+        return;
+      }
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        symbol: meta.symbol,
+        range: rangeKey,
+        priceAtAnalysis: lastClose,
+        currency: meta.currency,
+        generatedAtMs: Date.now(),
+        analysis: parsed,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+        res.status(429).json({
+          error: 'AI quota limit reached right now. Try again shortly or check your API billing tier in Settings > Secrets.',
+        });
+        return;
+      }
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(403).json({
+          error: 'Please check your Gemini API key in Settings > Secrets and try again.',
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to complete AI analysis right now. Please try again.' });
+    }
+  });
+
+  // ---- Human Verification ("I am not a robot") Endpoints for Legal Agreement Gate ----
+  const legalVerifySecret =
+    (process.env.LEGAL_VERIFY_SECRET || process.env.OTP_SESSION_SECRET || '').trim() ||
+    crypto.randomBytes(32).toString('hex');
+  const HUMAN_CHALLENGE_TTL_MS = 5 * 60_000;
+  const HUMAN_TOKEN_TTL_MS = 15 * 60_000;
+  const MIN_HUMAN_SOLVE_MS = 1200;
+  const MAX_HUMAN_CHALLENGES = 2000;
+  const MAX_HUMAN_ATTEMPTS = 3;
+  const CHALLENGE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+  interface HumanChallengeEntry {
+    answerHashHex: string;
+    kind: 'code' | 'math';
+    issuedAtMs: number;
+    expiresAtMs: number;
+    attempts: number;
+  }
+
+  const humanChallenges = new Map<string, HumanChallengeEntry>();
+
+  function pruneHumanChallenges(now: number): void {
+    for (const [id, entry] of humanChallenges.entries()) {
+      if (entry.expiresAtMs <= now) {
+        humanChallenges.delete(id);
+      }
+    }
+    if (humanChallenges.size > MAX_HUMAN_CHALLENGES) {
+      const overflow = humanChallenges.size - MAX_HUMAN_CHALLENGES;
+      let removed = 0;
+      for (const id of humanChallenges.keys()) {
+        humanChallenges.delete(id);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
+
+  function hashChallengeAnswer(answer: string, challengeId: string): string {
+    return crypto
+      .createHmac('sha256', legalVerifySecret)
+      .update(`ans:${challengeId}:${answer.trim().toUpperCase()}`)
+      .digest('hex');
+  }
+
+  function signChallengeMeta(challengeId: string, issuedAtMs: number, kind: 'code' | 'math'): string {
+    return crypto
+      .createHmac('sha256', legalVerifySecret)
+      .update(`chal:${challengeId}:${issuedAtMs}:${kind}`)
+      .digest('base64url');
+  }
+
+  function buildSvgChallengeDataUrl(text: string, kind: 'code' | 'math'): string {
+    const width = 260;
+    const height = 76;
+    const bgPalette = ['#0f172a', '#111827', '#131d2f'];
+    const bg = bgPalette[crypto.randomInt(bgPalette.length)];
+    const fgPalette = ['#e2e8f0', '#7dd3fc', '#6ee7b7', '#fde68a', '#f8fafc', '#a5f3fc'];
+    const strokePalette = ['#38bdf8', '#10b981', '#64748b', '#94a3b8', '#f59e0b'];
+
+    const lines: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const x1 = crypto.randomInt(0, width);
+      const y1 = crypto.randomInt(0, height);
+      const x2 = crypto.randomInt(0, width);
+      const y2 = crypto.randomInt(0, height);
+      const cx = crypto.randomInt(20, width - 20);
+      const cy = crypto.randomInt(8, height - 8);
+      const color = strokePalette[crypto.randomInt(strokePalette.length)];
+      const opacity = (0.18 + crypto.randomInt(0, 22) / 100).toFixed(2);
+      const sw = (1 + crypto.randomInt(0, 2) * 0.6).toFixed(1);
+      lines.push(
+        `<path d="M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}" fill="none" stroke="${color}" stroke-opacity="${opacity}" stroke-width="${sw}" />`
+      );
+    }
+
+    const dots: string[] = [];
+    for (let i = 0; i < 42; i += 1) {
+      const cx = crypto.randomInt(6, width - 6);
+      const cy = crypto.randomInt(6, height - 6);
+      const r = (0.8 + crypto.randomInt(0, 14) / 10).toFixed(1);
+      const color = strokePalette[crypto.randomInt(strokePalette.length)];
+      const opacity = (0.2 + crypto.randomInt(0, 35) / 100).toFixed(2);
+      dots.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${color}" fill-opacity="${opacity}" />`);
+    }
+
+    const chars = kind === 'code' ? text.split('') : text.split(' ');
+    const startX = kind === 'code' ? 30 : 28;
+    const stepX = kind === 'code' ? 36 : Math.floor((width - 56) / Math.max(chars.length, 1));
+    const glyphs = chars.map((ch, idx) => {
+      const safeChar = ch
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const x = startX + idx * stepX + crypto.randomInt(-5, 6);
+      const y = 47 + crypto.randomInt(-8, 9);
+      const rot = crypto.randomInt(-20, 21);
+      const fontSize = kind === 'code' ? crypto.randomInt(28, 35) : crypto.randomInt(24, 30);
+      const fill = fgPalette[crypto.randomInt(fgPalette.length)];
+      const skewX = crypto.randomInt(-10, 11);
+      return `<text x="${x}" y="${y}" font-family="monospace, sans-serif" font-size="${fontSize}" font-weight="700" fill="${fill}" text-anchor="middle" transform="rotate(${rot} ${x} ${y}) skewX(${skewX})">${safeChar}</text>`;
+    });
+
+    const svg = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Security verification image">`,
+      `<rect width="${width}" height="${height}" rx="10" fill="${bg}" />`,
+      ...lines,
+      ...dots,
+      ...glyphs,
+      `</svg>`,
+    ].join('');
+
+    return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+  }
+
+  function mintHumanToken(challengeId: string, kind: 'code' | 'math', now: number) {
+    const expiresAtMs = now + HUMAN_TOKEN_TTL_MS;
+    const payload = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        cid: challengeId,
+        kind,
+        iat: now,
+        exp: expiresAtMs,
+        n: crypto.randomBytes(12).toString('base64url'),
+      }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto.createHmac('sha256', legalVerifySecret).update(`ht:${payload}`).digest('base64url');
+    const token = `${payload}.${sig}`;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return { token, hash, expiresAtMs };
+  }
+
+  function verifyHumanToken(rawToken: string): { valid: boolean; kind?: 'code' | 'math'; verifiedAtMs?: number; hash?: string } {
+    if (!rawToken || rawToken.length > 1024) return { valid: false };
+    const dot = rawToken.indexOf('.');
+    if (dot <= 0 || dot >= rawToken.length - 1) return { valid: false };
+    const payload = rawToken.slice(0, dot);
+    const sig = rawToken.slice(dot + 1);
+    const expectedSig = crypto.createHmac('sha256', legalVerifySecret).update(`ht:${payload}`).digest('base64url');
+    if (!safeEqualStrings(sig, expectedSig)) return { valid: false };
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        v?: number;
+        kind?: string;
+        iat?: number;
+        exp?: number;
+      };
+      if (parsed.v !== 1 || (parsed.kind !== 'code' && parsed.kind !== 'math')) return { valid: false };
+      if (typeof parsed.exp !== 'number' || typeof parsed.iat !== 'number') return { valid: false };
+      if (Date.now() > parsed.exp) return { valid: false };
+      return {
+        valid: true,
+        kind: parsed.kind,
+        verifiedAtMs: parsed.iat,
+        hash: crypto.createHash('sha256').update(rawToken).digest('hex'),
+      };
+    } catch {
+      return { valid: false };
+    }
+  }
+
+  app.get('/api/security/human-challenge', (req, res) => {
+    const clientKey = getClientKey(req);
+    if (!checkApiRateLimit(`human-chal:${clientKey}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Too many verification requests. Please wait a minute.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneHumanChallenges(now);
+
+    const requestedKind = String(req.query.kind || 'code').trim().toLowerCase();
+    const kind: 'code' | 'math' = requestedKind === 'math' ? 'math' : 'code';
+
+    let answer = '';
+    let displayText = '';
+    let prompt = '';
+
+    if (kind === 'math') {
+      const a = crypto.randomInt(11, 39);
+      const b = crypto.randomInt(3, 19);
+      const isAdd = crypto.randomInt(0, 2) === 0;
+      if (isAdd) {
+        answer = String(a + b);
+        displayText = `${a} + ${b} = ?`;
+      } else {
+        const hi = Math.max(a, b);
+        const lo = Math.min(a, b);
+        answer = String(hi - lo);
+        displayText = `${hi} - ${lo} = ?`;
+      }
+      prompt = 'Solve the equation shown in the image to prove you are human.';
+    } else {
+      let code = '';
+      for (let i = 0; i < 6; i += 1) {
+        code += CHALLENGE_ALPHABET[crypto.randomInt(CHALLENGE_ALPHABET.length)];
+      }
+      answer = code;
+      displayText = code;
+      prompt = 'Type the 6 characters shown in the image (case-insensitive).';
+    }
+
+    const challengeId = crypto.randomUUID().replace(/-/g, '');
+    const expiresAtMs = now + HUMAN_CHALLENGE_TTL_MS;
+    humanChallenges.set(challengeId, {
+      answerHashHex: hashChallengeAnswer(answer, challengeId),
+      kind,
+      issuedAtMs: now,
+      expiresAtMs,
+      attempts: 0,
+    });
+
+    const imageDataUrl = buildSvgChallengeDataUrl(displayText, kind);
+    const challengeSig = signChallengeMeta(challengeId, now, kind);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      challengeId,
+      kind,
+      prompt,
+      imageDataUrl,
+      issuedAtMs: now,
+      expiresAtMs,
+      minDelayMs: MIN_HUMAN_SOLVE_MS,
+      challengeSig,
+    });
+  });
+
+  app.post('/api/security/human-verify', (req, res) => {
+    const clientKey = getClientKey(req);
+    if (!checkApiRateLimit(`human-ver:${clientKey}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      challengeId?: unknown;
+      challengeSig?: unknown;
+      answer?: unknown;
+      honeypot?: unknown;
+    };
+
+    // Bot trap: hidden field must remain completely empty
+    if (typeof body.honeypot === 'string' && body.honeypot.trim().length > 0) {
+      res.status(400).json({ error: 'Automated submission rejected. Please refresh and try again.' });
+      return;
+    }
+
+    const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
+    const challengeSig = typeof body.challengeSig === 'string' ? body.challengeSig.trim() : '';
+    const rawAnswer = typeof body.answer === 'string' ? body.answer.trim().replace(/\s+/g, '') : '';
+
+    if (!/^[a-f0-9]{32}$/.test(challengeId) || !challengeSig || !rawAnswer || rawAnswer.length > 20) {
+      res.status(400).json({ error: 'Please enter the verification answer shown in the image.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneHumanChallenges(now);
+
+    const entry = humanChallenges.get(challengeId);
+    if (!entry || now > entry.expiresAtMs) {
+      humanChallenges.delete(challengeId);
+      res.status(400).json({ error: 'Challenge expired or already used. Please load a new challenge.' });
+      return;
+    }
+
+    const expectedMetaSig = signChallengeMeta(challengeId, entry.issuedAtMs, entry.kind);
+    if (!safeEqualStrings(challengeSig, expectedMetaSig)) {
+      res.status(400).json({ error: 'Invalid verification session. Please refresh the challenge.' });
+      return;
+    }
+
+    if (now - entry.issuedAtMs < MIN_HUMAN_SOLVE_MS) {
+      res.status(400).json({ error: 'Verification submitted too quickly. Please wait a moment and try again.' });
+      return;
+    }
+
+    const candidateHash = hashChallengeAnswer(rawAnswer, challengeId);
+    if (!safeEqualStrings(candidateHash, entry.answerHashHex)) {
+      entry.attempts += 1;
+      if (entry.attempts >= MAX_HUMAN_ATTEMPTS) {
+        humanChallenges.delete(challengeId);
+        res.status(400).json({
+          error: 'Too many incorrect tries. Please complete a fresh challenge.',
+          refreshRequired: true,
+        });
+        return;
+      }
+      res.status(400).json({
+        error: `Incorrect answer. ${MAX_HUMAN_ATTEMPTS - entry.attempts} attempt(s) remaining.`,
+        refreshRequired: false,
+      });
+      return;
+    }
+
+    // Consume single-use challenge to prevent replay attacks
+    humanChallenges.delete(challengeId);
+
+    const minted = mintHumanToken(challengeId, entry.kind, now);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      verified: true,
+      kind: entry.kind,
+      humanToken: minted.token,
+      humanTokenHash: minted.hash,
+      verifiedAtMs: now,
+      expiresAtMs: minted.expiresAtMs,
+    });
+  });
+
+  app.post('/api/security/verify-human-receipt', (req, res) => {
+    const clientKey = getClientKey(req);
+    if (!checkApiRateLimit(`human-rcpt:${clientKey}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Too many verification checks.' });
+      return;
+    }
+    const body = (req.body || {}) as { humanToken?: unknown };
+    const token = typeof body.humanToken === 'string' ? body.humanToken.trim() : '';
+    const check = verifyHumanToken(token);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!check.valid) {
+      res.status(400).json({ valid: false, error: 'Human verification token expired or invalid.' });
+      return;
+    }
+    res.json({
+      valid: true,
+      kind: check.kind,
+      verifiedAtMs: check.verifiedAtMs,
+      humanTokenHash: check.hash,
+    });
   });
 
   if (!isProduction) {

@@ -1,25 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { logoutServerAccount, syncFirebaseSession } from './lib/laptopClient';
 import {
   ArrowLeftRight,
   Bell,
   BookOpen,
   Calculator,
+  CalendarDays,
   CheckSquare,
+  Heart,
+  HelpCircle,
+  History,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   ReceiptText,
   Settings,
+  Share2,
   Sparkles,
   Target,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
 import type {
   AppState,
   BudgetLimits,
+  CoupleNotification,
+  GoalVisualStyle,
+  GoalVisualType,
   JournalEntry,
   ParsedAiAction,
   PersonalTodo,
@@ -43,11 +53,17 @@ import {
 } from './utils/finance';
 import { getThemeMeta, getThemePolarity } from './utils/themes';
 import { saveDeviceLockCache, saveRememberedAccount } from './utils/security';
+import { trackAppOpen, trackLiveHeartbeat, trackTabView } from './lib/analytics';
+import { syncMyFirestoreCommunityOnce } from './lib/communityMigration';
 import { OverviewView } from './components/OverviewView';
 import { LedgerView } from './components/LedgerView';
+import { BudgetHistoryView } from './components/BudgetHistoryView';
+import { BudgetCalendarView } from './components/BudgetCalendarView';
 import { TasksView } from './components/TasksView';
 import { GoalsView } from './components/GoalsView';
+import { Couples365View } from './components/Couples365View';
 import { JournalView } from './components/JournalView';
+import { StockMarketView } from './components/StockMarketView';
 import { CalculatorView } from './components/CalculatorView';
 import { CommunityView } from './components/CommunityView';
 import { RemittancesView } from './components/RemittancesView';
@@ -65,6 +81,17 @@ import { SupportInfoModal, type SupportInfoTab } from './components/SupportInfoM
 import { FavoriteBranchModal } from './components/FavoriteBranchModal';
 import { WhatsNewPopupModal, type LiveUpdateInfo } from './components/WhatsNewPopupModal';
 import { UsernamePasswordSetupModal } from './components/UsernamePasswordSetupModal';
+import { AppTutorialModal } from './components/AppTutorialModal';
+import { InviteShareModal } from './components/InviteShareModal';
+import { LegalAgreementGate } from './components/LegalAgreementGate';
+import {
+  LEGAL_AGREEMENT_VERSION,
+  loadLocalLegalAcceptance,
+  saveImmutableLocalLegalAcceptance,
+  type LegalAcceptanceRecord,
+} from './utils/legalAgreement';
+import { hasCompletedTutorial, markTutorialCompleted } from './utils/appTutorial';
+import { unlockSharedAudio } from './utils/assistantVoice';
 import {
   createDefaultFavoriteBranch,
   loadFavoriteBranch,
@@ -89,6 +116,7 @@ import {
   isWebCryptoAvailable,
 } from './utils/crypto';
 import { DEFAULT_TARGET_REMITTANCE_RATE } from './utils/remittance';
+import { NativeNotificationBanner } from './components/NativeNotificationBanner';
 import {
   evaluateWorkspaceAlerts,
   getNotificationPermissionState,
@@ -98,11 +126,12 @@ import {
   requestPhoneNotificationPermission,
   saveNotificationPrefs,
   showSystemNotification,
+  triggerNativeAppFeedback,
   type AlertItem,
   type NotificationPermissionState,
   type NotificationPrefs,
 } from './utils/alerts';
-import { auth, googleProvider } from './lib/firebase';
+import { auth } from './lib/firebase';
 import {
   addGoalDepositAtomic,
   createGoalWithOptionalDeposit,
@@ -117,15 +146,19 @@ import {
   deletePlannerItemDoc,
   deleteTaskDoc,
   deleteTransactionDoc,
+  createImmutableLegalAgreementDoc,
   ensureAndLoadUserWorkspace,
   importWorkspaceToFirestore,
+  loadLegalAgreementDoc,
   saveJournalEntryDoc,
   togglePersonalTodoDoc,
   togglePlannerItemDoc,
   toggleTaskDoc,
+  updateGoalVisualType,
   updateTransactionDoc,
   updateUserAssistantSettings,
   updateUserBudgets,
+  updateUserJournalBookSettings,
   updateUserPreferences,
   updateUserProfileDetails,
   updateUserSecuritySettings,
@@ -162,6 +195,11 @@ import {
   subscribeMyGroupForums,
 } from './lib/socialStore';
 import {
+  markCoupleNotificationRead,
+  subscribeCoupleNotifications,
+} from './lib/coupleChallengeStore';
+import { parseCoupleStickerMessage } from './utils/couples365';
+import {
   detectBackgroundPushSupport,
   sendBackgroundPushTest,
   syncCirclePushSubscription,
@@ -184,8 +222,11 @@ const NAV_GROUPS: Array<{
     title: 'Personal',
     items: [
       { id: 'ledger', label: 'Expense Ledger', icon: ReceiptText },
+      { id: 'history', label: 'Budget History', icon: History },
+      { id: 'calendar', label: 'Budget Calendar', icon: CalendarDays },
       { id: 'tasks', label: 'Bills & Tasks', icon: CheckSquare },
       { id: 'goals', label: 'Savings Goals', icon: Target },
+      { id: 'couples365', label: 'Couples 365', icon: Heart },
       { id: 'journal', label: 'Journal & Planner', icon: BookOpen },
     ],
   },
@@ -193,6 +234,7 @@ const NAV_GROUPS: Array<{
     title: 'Tools & Social',
     items: [
       { id: 'remittances', label: 'Remittances', icon: ArrowLeftRight },
+      { id: 'markets', label: 'Stock Market', icon: TrendingUp },
       { id: 'community', label: 'Community', icon: Users },
       { id: 'calculator', label: 'Bank Calculator', icon: Calculator },
     ],
@@ -202,10 +244,14 @@ const NAV_GROUPS: Array<{
 const VIEW_TITLES: Record<TabId, string> = {
   overview: 'Overview & Analytics',
   ledger: 'Expense & Income Ledger',
+  history: 'Monthly Budget History Archive',
+  calendar: 'Monthly Budget Calendar & Analytics',
   remittances: 'Remittance Tracker & FX Alerts',
   tasks: 'Daily Tasks & Bill Reminders',
   goals: 'Savings Goals (PH & TW)',
+  couples365: 'Couples 365 Savings Challenge',
   journal: 'Journal, To-Do & Planner',
+  markets: 'Stock Market Analytics (TW / PH / Global)',
   community: 'Community',
   calculator: 'Bank Interest Yield Calculator',
 };
@@ -213,10 +259,14 @@ const VIEW_TITLES: Record<TabId, string> = {
 const MOBILE_VIEW_TITLES: Record<TabId, string> = {
   overview: 'Overview',
   ledger: 'Ledger',
+  history: 'History',
+  calendar: 'Budget Cal',
   remittances: 'Remittances',
   tasks: 'Bills & Tasks',
   goals: 'Goals',
+  couples365: 'Couples 365',
   journal: 'Journal',
+  markets: 'Markets',
   community: 'Community',
   calculator: 'Calculator',
 };
@@ -263,6 +313,26 @@ export default function App() {
       : { tab: 'overview' as TabId }
   );
   const [activeTab, setActiveTab] = useState<TabId>(() => initialDeepLink.tab);
+
+  useEffect(() => {
+    trackAppOpen();
+  }, []);
+
+  useEffect(() => {
+    trackTabView(activeTab);
+    trackLiveHeartbeat(activeTab);
+    const timer = window.setInterval(() => {
+      trackLiveHeartbeat(activeTab);
+    }, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') trackLiveHeartbeat(activeTab);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [activeTab]);
   const [communityRoute, setCommunityRoute] = useState<{
     subTab?: CommunityDeepLinkSubTab;
     convId?: string;
@@ -295,6 +365,11 @@ export default function App() {
   );
   const [updateSettings, setUpdateSettings] = useState<UpdateSettings>(() => loadUpdateSettings());
   const [whatsNewPopupOpen, setWhatsNewPopupOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [legalAcceptance, setLegalAcceptance] = useState<LegalAcceptanceRecord | null>(null);
+  const [legalCheckedUid, setLegalCheckedUid] = useState<string | null>(null);
+  const tutorialAutoCheckedUidRef = useRef<string | null>(null);
   const [liveUpdate, setLiveUpdate] = useState<LiveUpdateInfo | null>(null);
   const [localEncryptionActive, setLocalEncryptionActive] = useState(false);
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState<string | null>(null);
@@ -316,12 +391,18 @@ export default function App() {
     body: string;
     targetTab: TabId;
     tone: AlertItem['tone'];
+    category?: string;
+    actionLabel?: string;
     openSupportTab?: SupportInfoTab;
     onOpen?: () => void;
   } | null>(null);
   const [drawerDragX, setDrawerDragX] = useState<number | null>(null);
+  const [mainDragX, setMainDragX] = useState<number>(0);
   const [rateRefreshing, setRateRefreshing] = useState(false);
   const [socialUnreadCount, setSocialUnreadCount] = useState(0);
+  const [coupleNotifs, setCoupleNotifs] = useState<CoupleNotification[]>([]);
+  const seenCoupleNotifIdsRef = useRef<Set<string>>(new Set());
+  const coupleNotifInitializedRef = useRef(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -332,7 +413,14 @@ export default function App() {
   const lastAutoFxAttemptRef = useRef<number>(0);
   const fxSourceRef = useRef<AppState['fx']['source']>('fallback');
   const preferredUsernameRef = useRef<string>('');
-  const touchSwipeRef = useRef<{ x: number; y: number; time: number; ignored: boolean } | null>(null);
+  const touchSwipeRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    locked: 'horizontal' | 'vertical' | null;
+    lastDx: number;
+    ignored: boolean;
+  } | null>(null);
   const edgeSwipeRef = useRef<{
     mode: 'open' | 'close';
     startX: number;
@@ -343,23 +431,73 @@ export default function App() {
   } | null>(null);
   const bgNotifRef = useRef({
     corridorEnabled: true,
+    soundAndHapticsEnabled: true,
     notifPermission: 'default' as NotificationPermissionState,
   });
 
   useEffect(() => {
     bgNotifRef.current = {
       corridorEnabled: notifPrefs.corridorEnabled,
+      soundAndHapticsEnabled: notifPrefs.soundAndHapticsEnabled,
       notifPermission,
     };
-  }, [notifPrefs.corridorEnabled, notifPermission]);
+  }, [notifPrefs.corridorEnabled, notifPrefs.soundAndHapticsEnabled, notifPermission]);
 
   useEffect(() => {
     setFavoriteBranch(loadFavoriteBranch(activeAccountUid ?? 'guest'));
   }, [activeAccountUid]);
 
+  // Verify immutable legal agreement acceptance for current account & version
+  useEffect(() => {
+    let active = true;
+    if (!activeAccountUid) {
+      setLegalAcceptance(null);
+      setLegalCheckedUid(null);
+      return;
+    }
+
+    const localRecord = loadLocalLegalAcceptance(activeAccountUid, LEGAL_AGREEMENT_VERSION);
+    if (localRecord) {
+      setLegalAcceptance(localRecord);
+      setLegalCheckedUid(activeAccountUid);
+    } else {
+      setLegalAcceptance(null);
+    }
+
+    const isServerAccount = Boolean(user && user.uid);
+    if (!isServerAccount) {
+      setLegalCheckedUid(activeAccountUid);
+      return;
+    }
+
+    void loadLegalAgreementDoc(activeAccountUid, LEGAL_AGREEMENT_VERSION)
+      .then((cloudRecord) => {
+        if (!active) return;
+        if (cloudRecord) {
+          const lockedLocal = saveImmutableLocalLegalAcceptance(activeAccountUid, cloudRecord);
+          setLegalAcceptance(
+            cloudRecord.source === 'laptop-server' || cloudRecord.source === 'firestore'
+              ? cloudRecord
+              : lockedLocal
+          );
+        } else if (!localRecord) {
+          setLegalAcceptance(null);
+        }
+        setLegalCheckedUid(activeAccountUid);
+      })
+      .catch(() => {
+        if (!active) return;
+        setLegalCheckedUid(activeAccountUid);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [activeAccountUid, user]);
+
   // Keep Community unread badge + phone pop-up notifications live even when outside the Community tab
   useEffect(() => {
-    if (!user || (!user.emailVerified && !user.phoneNumber) || isLocked) {
+    if (!user || !user.uid || isLocked) {
       if (!user) setSocialUnreadCount(0);
       return;
     }
@@ -390,12 +528,22 @@ export default function App() {
         return;
       }
       const first = toNotify[0];
+      const bannerTone: AlertItem['tone'] =
+        first.kind === 'friend_request' ? 'emerald' : 'sky';
       setBannerNotification({
         title: first.title,
         body: first.body,
         targetTab: 'community',
-        tone: first.kind === 'friend_request' ? 'emerald' : 'sky',
+        tone: bannerTone,
+        category:
+          first.kind === 'friend_request'
+            ? 'Friends'
+            : first.kind === 'message'
+              ? 'Messages'
+              : 'Group Forum',
+        actionLabel: 'Open',
       });
+      triggerNativeAppFeedback(bannerTone, bgNotifRef.current.soundAndHapticsEnabled);
       if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
       bannerTimerRef.current = window.setTimeout(() => setBannerNotification(null), 6500);
 
@@ -532,33 +680,105 @@ export default function App() {
   );
 
   const handleMainTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
+    if (window.innerWidth >= 1024 || e.touches.length !== 1) {
+      touchSwipeRef.current = null;
+      return;
+    }
     const touch = e.touches[0];
     if (!touch) return;
-    // Let the left-edge swipe shortcut handle touches starting along the phone's left edge
-    if (touch.clientX <= 36) {
+    // Leave a quiet left edge zone for the drawer shortcut and OS back gesture
+    if (touch.clientX <= 44 || touch.clientX >= window.innerWidth - 16) {
       touchSwipeRef.current = null;
       return;
     }
     const target = e.target as HTMLElement | null;
-    const ignored = Boolean(
+    let ignored = Boolean(
       target?.closest(
-        '[data-swipe-ignore="true"], input, textarea, select, [role="slider"], .recharts-wrapper'
+        '[data-swipe-ignore="true"], input, textarea, select, [role="slider"], [role="tablist"], .recharts-wrapper, canvas'
       )
     );
-    touchSwipeRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now(), ignored };
+    // Avoid tab switching when dragging inside horizontally scrollable strips, tables, or chips
+    if (!ignored && target) {
+      let node: HTMLElement | null = target;
+      while (node && node !== e.currentTarget) {
+        const style = window.getComputedStyle(node);
+        const canScrollX =
+          (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+          node.scrollWidth > node.clientWidth + 4;
+        if (canScrollX) {
+          ignored = true;
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    touchSwipeRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      time: Date.now(),
+      locked: null,
+      lastDx: 0,
+      ignored,
+    };
   }, []);
+
+  const handleMainTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLElement>) => {
+      const drag = touchSwipeRef.current;
+      if (!drag || drag.ignored || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      if (!touch) return;
+      const dx = touch.clientX - drag.x;
+      const dy = touch.clientY - drag.y;
+
+      if (!drag.locked) {
+        // Wait for enough travel so taps & gentle diagonal scrolls never hijack tabs
+        if (Math.abs(dx) < 18 && Math.abs(dy) < 14) return;
+        if (Math.abs(dy) * 1.35 >= Math.abs(dx)) {
+          drag.locked = 'vertical';
+          setMainDragX(0);
+          return;
+        }
+        if (Math.abs(dx) < Math.abs(dy) * 1.85) return;
+        drag.locked = 'horizontal';
+      }
+      if (drag.locked !== 'horizontal') return;
+      drag.lastDx = dx;
+
+      // Apply smooth, gentle rubber-band translation (stronger resistance at edges)
+      const order = MOBILE_BOTTOM_NAV_ITEMS.map((item) => item.id);
+      const currentIdx = order.indexOf(activeTab);
+      const atStart = currentIdx === 0 && dx > 0;
+      const atEnd = currentIdx === order.length - 1 && dx < 0;
+      const resistance = currentIdx === -1 || atStart || atEnd ? 0.14 : 0.28;
+      const visualOffset = Math.max(-56, Math.min(56, Math.round(dx * resistance)));
+      setMainDragX(visualOffset);
+    },
+    [activeTab]
+  );
 
   const handleMainTouchEnd = useCallback(
     (e: React.TouchEvent<HTMLElement>) => {
       const start = touchSwipeRef.current;
       touchSwipeRef.current = null;
-      if (!start || start.ignored) return;
+      setMainDragX(0);
+      if (!start || start.ignored || start.locked !== 'horizontal') return;
       const touch = e.changedTouches[0];
       if (!touch) return;
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
       const elapsed = Date.now() - start.time;
-      if (elapsed > 700 || Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.65) return;
+
+      // Require deliberate horizontal swipe (smooth, not overly sensitive)
+      const minSwipeDistance = Math.max(104, Math.min(168, Math.round(window.innerWidth * 0.29)));
+      const isStrongDrag =
+        Math.abs(dx) >= minSwipeDistance && Math.abs(dx) >= Math.abs(dy) * 2.1 && elapsed <= 680;
+      const isQuickFlick =
+        Math.abs(dx) >= 76 && Math.abs(dx) >= Math.abs(dy) * 2.6 && elapsed < 240;
+
+      if (!isStrongDrag && !isQuickFlick) {
+        return;
+      }
 
       const order = MOBILE_BOTTOM_NAV_ITEMS.map((item) => item.id);
       const currentIdx = order.indexOf(activeTab);
@@ -599,7 +819,7 @@ export default function App() {
       }
       const touch = e.touches[0];
       if (!touch) return;
-      if (!mobileMenuOpen && touch.clientX <= 36) {
+      if (!mobileMenuOpen && touch.clientX <= 22) {
         edgeSwipeRef.current = {
           mode: 'open',
           startX: touch.clientX,
@@ -628,8 +848,8 @@ export default function App() {
       const dx = touch.clientX - drag.startX;
       const dy = touch.clientY - drag.startY;
       if (!drag.locked) {
-        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-        drag.locked = Math.abs(dx) >= Math.abs(dy) * 1.15 ? 'horizontal' : 'vertical';
+        if (Math.abs(dx) < 16 && Math.abs(dy) < 14) return;
+        drag.locked = Math.abs(dx) >= Math.abs(dy) * 1.7 ? 'horizontal' : 'vertical';
       }
       if (drag.locked !== 'horizontal') return;
       drag.lastDx = dx;
@@ -652,10 +872,10 @@ export default function App() {
       const elapsed = Date.now() - drag.startTime;
       setDrawerDragX(null);
       if (drag.mode === 'open') {
-        if (drag.lastDx >= 68 || (drag.lastDx >= 36 && elapsed < 260)) {
+        if (drag.lastDx >= 100 || (drag.lastDx >= 68 && elapsed < 230)) {
           setMobileMenuOpen(true);
         }
-      } else if (drag.lastDx <= -64 || (drag.lastDx <= -32 && elapsed < 260)) {
+      } else if (drag.lastDx <= -88 || (drag.lastDx <= -56 && elapsed < 230)) {
         setMobileMenuOpen(false);
       }
     };
@@ -690,10 +910,16 @@ export default function App() {
       body: string;
       targetTab: TabId;
       tone: AlertItem['tone'];
+      category?: string;
+      actionLabel?: string;
+      silent?: boolean;
       openSupportTab?: SupportInfoTab;
       onOpen?: () => void;
     }) => {
       setBannerNotification(payload);
+      if (!payload.silent) {
+        triggerNativeAppFeedback(payload.tone, bgNotifRef.current.soundAndHapticsEnabled);
+      }
       if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
       bannerTimerRef.current = window.setTimeout(() => setBannerNotification(null), 6500);
     },
@@ -722,6 +948,37 @@ export default function App() {
     setSupportModalOpen(true);
     setMobileMenuOpen(false);
   }, []);
+
+  const openTutorial = useCallback(() => {
+    unlockSharedAudio();
+    setMobileMenuOpen(false);
+    setSupportModalOpen(false);
+    setProfileModalOpen(false);
+    setWhatsNewPopupOpen(false);
+    setTutorialOpen(true);
+  }, []);
+
+  const handleCloseTutorial = useCallback(
+    (completed: boolean) => {
+      setTutorialOpen(false);
+      if (completed || activeAccountUid) {
+        markTutorialCompleted(activeAccountUid);
+      }
+    },
+    [activeAccountUid]
+  );
+
+  useEffect(() => {
+    if (!authReady || workspaceLoading || isLocked || !activeAccountUid) return;
+    const needsSetup =
+      !user && Boolean(phoneSession) && !hasLocalCredentialsForUid(activeAccountUid);
+    if (needsSetup) return;
+    if (tutorialAutoCheckedUidRef.current === activeAccountUid) return;
+    tutorialAutoCheckedUidRef.current = activeAccountUid;
+    if (!hasCompletedTutorial(activeAccountUid)) {
+      setTutorialOpen(true);
+    }
+  }, [authReady, workspaceLoading, isLocked, activeAccountUid, user, phoneSession]);
 
   const handleCheckForUpdate = useCallback(async (): Promise<string> => {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
@@ -871,10 +1128,92 @@ export default function App() {
     workspaceLoading,
   ]);
 
-  const activeAlerts = useMemo(
-    () => evaluateWorkspaceAlerts(state, notifPrefs),
-    [state, notifPrefs]
+  // Subscribe to real-time Couples 365 Challenge partner notifications (deposit, join, nudge)
+  useEffect(() => {
+    coupleNotifInitializedRef.current = false;
+    seenCoupleNotifIdsRef.current = new Set();
+
+    if (!user || !user.uid || isLocked) {
+      setCoupleNotifs([]);
+      return;
+    }
+
+    const unsub = subscribeCoupleNotifications(user.uid, (items) => {
+      setCoupleNotifs(items);
+
+      if (!coupleNotifInitializedRef.current) {
+        for (const item of items) {
+          seenCoupleNotifIdsRef.current.add(item.id);
+        }
+        coupleNotifInitializedRef.current = true;
+        return;
+      }
+
+      const freshUnread = items.filter(
+        (n) => !n.read && !seenCoupleNotifIdsRef.current.has(n.id)
+      );
+      for (const item of items) {
+        seenCoupleNotifIdsRef.current.add(item.id);
+      }
+
+      if (freshUnread.length > 0) {
+        const latest = freshUnread[0];
+        const parsed = parseCoupleStickerMessage(latest.message);
+        const title =
+          latest.type === 'deposit'
+            ? `${latest.senderName} logged savings!`
+            : latest.type === 'joined'
+              ? `${latest.senderName} joined Couples 365!`
+              : parsed.stickerId
+                ? `${latest.senderName} sent a sticker nudge!`
+                : `Love nudge from ${latest.senderName}`;
+        showHeadsUpBanner({
+          title,
+          body: parsed.cleanText,
+          targetTab: 'couples365',
+          tone: latest.type === 'deposit' ? 'emerald' : 'sky',
+          onOpen: () => void markCoupleNotificationRead(latest.id),
+        });
+        if (bgNotifRef.current.notifPermission === 'granted') {
+          void showSystemNotification(title, parsed.cleanText, `c365-${latest.id}`);
+        }
+      }
+    });
+
+    return () => unsub();
+  }, [user, isLocked, showHeadsUpBanner]);
+
+  const coupleUnreadCount = useMemo(
+    () => coupleNotifs.filter((n) => !n.read).length,
+    [coupleNotifs]
   );
+
+  const activeAlerts = useMemo<AlertItem[]>(() => {
+    const base = evaluateWorkspaceAlerts(state, notifPrefs);
+    const coupleItems: AlertItem[] = coupleNotifs
+      .filter((n) => !n.read)
+      .slice(0, 6)
+      .map((n) => {
+        const parsed = parseCoupleStickerMessage(n.message);
+        return {
+          id: `c365-${n.id}`,
+          kind: 'couples',
+          title:
+            n.type === 'deposit'
+              ? `${n.senderName} logged savings!`
+              : n.type === 'joined'
+                ? `${n.senderName} joined Couples 365`
+                : parsed.stickerId
+                  ? `${n.senderName} sent a sticker nudge!`
+                  : `Reminder from ${n.senderName}`,
+          body: parsed.cleanText,
+          targetTab: 'couples365',
+          tone: n.type === 'deposit' ? 'emerald' : 'sky',
+          dedupeKey: `c365:${n.id}`,
+        };
+      });
+    return [...coupleItems, ...base];
+  }, [state, notifPrefs, coupleNotifs]);
 
   // Fire new unsent smart alerts once per day/key after workspace is ready
   useEffect(() => {
@@ -910,7 +1249,7 @@ export default function App() {
       setBackgroundPushStatus('unsupported');
       return;
     }
-    if (!user || (!user.emailVerified && !user.phoneNumber) || isLocked) {
+    if (!user || !user.uid || isLocked) {
       setBackgroundPushStatus('idle');
       return;
     }
@@ -970,7 +1309,7 @@ export default function App() {
     setNotifPermission(result);
     if (result === 'granted') {
       let bgActive = false;
-      if (user && (user.emailVerified || user.phoneNumber)) {
+      if (user && user.uid) {
         const syncRes = await syncCirclePushSubscription(user, notifPrefs.corridorEnabled);
         bgActive = syncRes.ok && syncRes.status === 'synced';
         setBackgroundPushStatus(bgActive ? 'active' : 'idle');
@@ -1019,10 +1358,22 @@ export default function App() {
 
   const handleSendTestNotification = useCallback(async () => {
     const targetRate = state.targetRemittanceRate ?? DEFAULT_TARGET_REMITTANCE_RATE;
-    const title = 'BudgetLedger Alert Preview';
+    const title = 'Live FX & Corridor Check';
     const body = `1 NTD = ${state.fx.rate.toFixed(4)} PHP · Target ${targetRate.toFixed(2)} PHP`;
-    showHeadsUpBanner({ title, body, targetTab: 'remittances', tone: 'sky' });
-    if (user && (user.emailVerified || user.phoneNumber) && notifPermission === 'granted') {
+    showHeadsUpBanner({
+      title,
+      body,
+      targetTab: 'remittances',
+      tone: 'sky',
+      category: 'Live Preview',
+      actionLabel: 'View FX',
+    });
+    if (
+      user &&
+      user.uid &&
+      notifPermission === 'granted' &&
+      !notifPrefs.nativeForegroundOnly
+    ) {
       const pushTest = await sendBackgroundPushTest(user);
       if (pushTest.ok && pushTest.delivered > 0) {
         setToast({
@@ -1032,11 +1383,15 @@ export default function App() {
         return;
       }
     }
-    const osShown = await showSystemNotification(title, body, `bl-test-${Date.now()}`);
-    if (!osShown && notifPermission !== 'granted') {
-      setNotificationsModalOpen(false);
-    }
-  }, [notifPermission, showHeadsUpBanner, state.fx.rate, state.targetRemittanceRate, user]);
+    await showSystemNotification(title, body, `bl-test-${Date.now()}`);
+  }, [
+    notifPermission,
+    notifPrefs.nativeForegroundOnly,
+    showHeadsUpBanner,
+    state.fx.rate,
+    state.targetRemittanceRate,
+    user,
+  ]);
 
   const showToast = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -1093,9 +1448,136 @@ export default function App() {
     []
   );
 
-  // Subscribe to Firebase Auth readiness and load private per-user workspace (or restore offline local/phone session)
+  const loadCloudWorkspace = useCallback(
+    async (nextUser: User, isCancelled?: () => boolean) => {
+      loadedWorkspaceUidRef.current = null;
+      clearActiveLocalSession();
+      setLocalSession(null);
+      clearActivePhoneSession();
+      setPhoneSession(null);
+      setWorkspaceLoading(true);
+      setWorkspaceError(null);
+      try {
+        const preferred = preferredUsernameRef.current;
+        preferredUsernameRef.current = '';
+        const { state: loadedState, profile: loadedProfile } = await ensureAndLoadUserWorkspace(
+          nextUser,
+          preferred || undefined
+        );
+        if (isCancelled?.()) return;
+        loadedWorkspaceUidRef.current = nextUser.uid;
+        setState((prev) =>
+          loadedState.fx.source === 'manual'
+            ? loadedState
+            : prev.fx.source === 'live' && prev.fx.rate > 0
+              ? { ...loadedState, fx: prev.fx }
+              : loadedState
+        );
+        setProfile(loadedProfile);
+        syncRememberedMeta(nextUser.uid, 'google', loadedProfile);
+        void syncMyFirestoreCommunityOnce(nextUser).catch(() => {});
+
+        // Cache encrypted offline mirror immediately so account can also open offline
+        void saveLocalPhoneWorkspaceEncrypted({
+          uid: nextUser.uid,
+          phone: loadedProfile.phoneNumber ?? '',
+          state: loadedState,
+          profile: loadedProfile,
+        }).then((encrypted) => {
+          if (!isCancelled?.()) setLocalEncryptionActive(encrypted);
+        });
+
+        const canLock =
+          Boolean(loadedProfile.pinHash && loadedProfile.pinSalt) ||
+          Boolean(loadedProfile.biometricEnabled && loadedProfile.biometricCredentialId);
+        setIsLocked(Boolean(loadedProfile.lockEnabled && canLock));
+      } catch {
+        // Offline fallback: load cached encrypted local workspace for this UID
+        try {
+          const { workspace: ws, encrypted, loadFailed } = await loadLocalPhoneWorkspaceEncrypted(
+            nextUser.uid,
+            nextUser.phoneNumber ?? '',
+            nextUser.email?.split('@')[0],
+            nextUser.displayName ?? undefined
+          );
+          if (isCancelled?.()) return;
+          setLocalEncryptionActive(encrypted);
+          if (!loadFailed) {
+            loadedWorkspaceUidRef.current = nextUser.uid;
+          }
+          setState(ws.state);
+          setProfile(ws.profile);
+          setWorkspaceError(null);
+          showToast(
+            loadFailed
+              ? 'Offline cache could not be decrypted. Reconnect to sync your account.'
+              : 'Loaded your offline cached workspace.',
+            loadFailed ? 'error' : 'info'
+          );
+        } catch {
+          if (!isCancelled?.()) {
+            setWorkspaceError('Could not load your account workspace from the Laptop Disk Server.');
+          }
+        }
+      } finally {
+        if (!isCancelled?.()) setWorkspaceLoading(false);
+      }
+    },
+    [syncRememberedMeta, showToast]
+  );
+
+  // Listen to Firebase Auth state (or restore offline local/phone session)
   useEffect(() => {
     let cancelled = false;
+
+    const restoreFallbackDeviceSession = async () => {
+      if (loadActiveLocalSession()) {
+        return;
+      }
+      const activePhone = loadActivePhoneSession();
+      if (activePhone) {
+        setWorkspaceLoading(true);
+        try {
+          const { workspace: ws, encrypted, loadFailed } = await loadLocalPhoneWorkspaceEncrypted(
+            activePhone.uid,
+            activePhone.phone
+          );
+          if (cancelled) return;
+          setLocalEncryptionActive(encrypted);
+          if (!loadFailed) {
+            loadedWorkspaceUidRef.current = activePhone.uid;
+          }
+          setPhoneSession(activePhone);
+          setState((prev) =>
+            ws.state.fx.source === 'manual'
+              ? ws.state
+              : prev.fx.source === 'live' && prev.fx.rate > 0
+                ? { ...ws.state, fx: prev.fx }
+                : ws.state
+          );
+          setProfile(ws.profile);
+          syncRememberedMeta(activePhone.uid, 'phone', ws.profile);
+          const canLock =
+            Boolean(ws.profile.pinHash && ws.profile.pinSalt) ||
+            Boolean(ws.profile.biometricEnabled && ws.profile.biometricCredentialId);
+          setIsLocked(Boolean(ws.profile.lockEnabled && canLock));
+        } finally {
+          if (!cancelled) setWorkspaceLoading(false);
+        }
+      } else {
+        loadedWorkspaceUidRef.current = null;
+        setLocalEncryptionActive(isWebCryptoAvailable());
+        setPhoneSession(null);
+        setState((prev) => {
+          const empty = createEmptyAppState();
+          return prev.fx.source === 'live' && prev.fx.rate > 0
+            ? { ...empty, fx: prev.fx }
+            : empty;
+        });
+        setIsLocked(false);
+        setWorkspaceLoading(false);
+      }
+    };
 
     // Restore active offline username/password session immediately so app works with zero network
     const activeLocal = loadActiveLocalSession();
@@ -1136,143 +1618,31 @@ export default function App() {
         });
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      if (cancelled) return;
-      setUser(nextUser);
-      setAuthReady(true);
-      setWorkspaceError(null);
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      void (async () => {
+        if (cancelled) return;
+        setAuthReady(true);
+        setWorkspaceError(null);
 
-      if (!nextUser) {
-        // Keep an active offline username/password session untouched when Firebase has no session
-        if (loadActiveLocalSession()) {
+        if (firebaseUser) {
+          await syncFirebaseSession(firebaseUser).catch(() => undefined);
+          if (cancelled) return;
+          setUser(firebaseUser);
+          await loadCloudWorkspace(firebaseUser, () => cancelled);
           return;
         }
-        const activePhone = loadActivePhoneSession();
-        if (activePhone) {
-          setWorkspaceLoading(true);
-          try {
-            const { workspace: ws, encrypted, loadFailed } = await loadLocalPhoneWorkspaceEncrypted(
-              activePhone.uid,
-              activePhone.phone
-            );
-            if (cancelled) return;
-            setLocalEncryptionActive(encrypted);
-            if (!loadFailed) {
-              loadedWorkspaceUidRef.current = activePhone.uid;
-            }
-            setPhoneSession(activePhone);
-            setState((prev) =>
-              ws.state.fx.source === 'manual'
-                ? ws.state
-                : prev.fx.source === 'live' && prev.fx.rate > 0
-                  ? { ...ws.state, fx: prev.fx }
-                  : ws.state
-            );
-            setProfile(ws.profile);
-            syncRememberedMeta(activePhone.uid, 'phone', ws.profile);
-            const canLock =
-              Boolean(ws.profile.pinHash && ws.profile.pinSalt) ||
-              Boolean(ws.profile.biometricEnabled && ws.profile.biometricCredentialId);
-            setIsLocked(Boolean(ws.profile.lockEnabled && canLock));
-          } finally {
-            if (!cancelled) setWorkspaceLoading(false);
-          }
-        } else {
-          loadedWorkspaceUidRef.current = null;
-          setLocalEncryptionActive(isWebCryptoAvailable());
-          setPhoneSession(null);
-          setState((prev) => {
-            const empty = createEmptyAppState();
-            return prev.fx.source === 'live' && prev.fx.rate > 0
-              ? { ...empty, fx: prev.fx }
-              : empty;
-          });
-          setIsLocked(false);
-          setWorkspaceLoading(false);
-        }
-        return;
-      }
 
-      loadedWorkspaceUidRef.current = null;
-      clearActiveLocalSession();
-      setLocalSession(null);
-      clearActivePhoneSession();
-      setPhoneSession(null);
-      setWorkspaceLoading(true);
-      try {
-        const preferred = preferredUsernameRef.current;
-        preferredUsernameRef.current = '';
-        const { state: loadedState, profile: loadedProfile } = await ensureAndLoadUserWorkspace(
-          nextUser,
-          preferred || undefined
-        );
-        if (cancelled) return;
-        loadedWorkspaceUidRef.current = nextUser.uid;
-        setState((prev) =>
-          loadedState.fx.source === 'manual'
-            ? loadedState
-            : prev.fx.source === 'live' && prev.fx.rate > 0
-              ? { ...loadedState, fx: prev.fx }
-              : loadedState
-        );
-        setProfile(loadedProfile);
-        const provider = nextUser.providerData.some((p) => p.providerId === 'phone')
-          ? 'phone'
-          : 'google';
-        syncRememberedMeta(nextUser.uid, provider, loadedProfile);
-
-        // Cache encrypted offline mirror immediately so Google users can open the app offline too
-        void saveLocalPhoneWorkspaceEncrypted({
-          uid: nextUser.uid,
-          phone: loadedProfile.phoneNumber ?? '',
-          state: loadedState,
-          profile: loadedProfile,
-        }).then((encrypted) => {
-          if (!cancelled) setLocalEncryptionActive(encrypted);
-        });
-
-        const canLock =
-          Boolean(loadedProfile.pinHash && loadedProfile.pinSalt) ||
-          Boolean(loadedProfile.biometricEnabled && loadedProfile.biometricCredentialId);
-        setIsLocked(Boolean(loadedProfile.lockEnabled && canLock));
-      } catch {
-        // Offline fallback: load cached encrypted local workspace for this Google UID
-        try {
-          const { workspace: ws, encrypted, loadFailed } = await loadLocalPhoneWorkspaceEncrypted(
-            nextUser.uid,
-            nextUser.phoneNumber ?? '',
-            nextUser.email?.split('@')[0],
-            nextUser.displayName ?? undefined
-          );
-          if (cancelled) return;
-          setLocalEncryptionActive(encrypted);
-          if (!loadFailed) {
-            loadedWorkspaceUidRef.current = nextUser.uid;
-          }
-          setState(ws.state);
-          setProfile(ws.profile);
-          setWorkspaceError(null);
-          showToast(
-            loadFailed
-              ? 'Offline cache could not be decrypted. Reconnect to sync your account.'
-              : 'Loaded your offline cached workspace.',
-            loadFailed ? 'error' : 'info'
-          );
-        } catch {
-          if (!cancelled) {
-            setWorkspaceError('Could not load your account workspace from the database.');
-          }
-        }
-      } finally {
-        if (!cancelled) setWorkspaceLoading(false);
-      }
+        void syncFirebaseSession(null).catch(() => undefined);
+        setUser(null);
+        await restoreFallbackDeviceSession();
+      })();
     });
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [syncRememberedMeta, showToast]);
+  }, [loadCloudWorkspace, syncRememberedMeta, showToast]);
 
   // Mirror EVERY active workspace (Google, Phone, or Local) encrypted at rest (AES-256-GCM)
   // ONLY after that exact UID's workspace has finished loading (prevents empty-state overwrites!)
@@ -1337,16 +1707,6 @@ export default function App() {
     [syncRememberedMeta, showToast]
   );
 
-  const handleGoogleAuthenticated = useCallback((signedInUser: User) => {
-    loadedWorkspaceUidRef.current = null;
-    clearActiveLocalSession();
-    setLocalSession(null);
-    clearActivePhoneSession();
-    setPhoneSession(null);
-    setWorkspaceLoading(true);
-    setUser(signedInUser);
-  }, []);
-
   const handleCredentialSetupComplete = useCallback(
     (account: LocalAccountPublic) => {
       setCredentialRevision((r) => r + 1);
@@ -1356,8 +1716,7 @@ export default function App() {
       };
       setProfile(nextProfile);
       if (user) {
-        const provider = user.providerData.some((p) => p.providerId === 'phone') ? 'phone' : 'google';
-        syncRememberedMeta(user.uid, provider, nextProfile);
+        syncRememberedMeta(user.uid, 'local', nextProfile);
         persist(
           updateUserProfileDetails(user.uid, {
             displayName: nextProfile.displayName,
@@ -1743,6 +2102,23 @@ export default function App() {
     showToast('Goal deleted.');
   };
 
+  const handleUpdateGoalVisual = (
+    goalId: string,
+    visualType: GoalVisualType,
+    visualStyle?: GoalVisualStyle
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g) =>
+        g.id === goalId
+          ? { ...g, visualType, ...(visualStyle ? { visualStyle } : {}) }
+          : g
+      ),
+    }));
+    if (user) persist(updateGoalVisualType(user.uid, goalId, visualType, visualStyle));
+    showToast(visualStyle ? 'Goal style updated.' : 'Goal shape updated.');
+  };
+
   // AI Action Application
   const handleApplyAiAction = (action: ParsedAiAction) => {
     const today = new Date().toISOString().slice(0, 10);
@@ -1869,6 +2245,14 @@ export default function App() {
     }));
     if (user) persist(deleteJournalEntryDoc(user.uid, id));
     showToast('Reflection deleted.');
+  };
+
+  const handleSaveJournalBook = (nextBook: NonNullable<typeof state.journalBook>) => {
+    setState((prev) => ({
+      ...prev,
+      journalBook: nextBook,
+    }));
+    if (user) persist(updateUserJournalBookSettings(user.uid, nextBook));
   };
 
   const handleAddPersonalTodo = (todo: Omit<PersonalTodo, 'id' | 'createdAt'>) => {
@@ -2038,8 +2422,7 @@ export default function App() {
     setProfile(nextProfile);
     if (user) {
       persist(updateUserProfileDetails(user.uid, patch));
-      const provider = user.providerData.some((p) => p.providerId === 'phone') ? 'phone' : 'google';
-      syncRememberedMeta(user.uid, provider, nextProfile);
+      syncRememberedMeta(user.uid, 'local', nextProfile);
     } else if (localSession) {
       syncRememberedMeta(localSession.uid, 'local', nextProfile);
     } else if (phoneSession) {
@@ -2055,8 +2438,7 @@ export default function App() {
     setProfile(nextProfile);
     if (user) {
       persist(updateUserSecuritySettings(user.uid, patch));
-      const provider = user.providerData.some((p) => p.providerId === 'phone') ? 'phone' : 'google';
-      syncRememberedMeta(user.uid, provider, nextProfile);
+      syncRememberedMeta(user.uid, 'local', nextProfile);
     } else if (localSession) {
       syncRememberedMeta(localSession.uid, 'local', nextProfile);
     } else if (phoneSession) {
@@ -2079,21 +2461,31 @@ export default function App() {
       setLocalSession(null);
       setPhoneSession(null);
       if (user) {
-        await unsubscribeCurrentDevicePush(user);
-        await signOut(auth);
-      } else {
-        setState(createEmptyAppState());
-        setProfile({
-          displayName: '',
-          username: '',
-          email: '',
-          phoneNumber: '',
-          photoUrl: '',
-          avatarPreset: 'sky',
-          lockEnabled: false,
-          biometricEnabled: false,
-        });
+        try {
+          await unsubscribeCurrentDevicePush(user);
+        } catch {
+          // Ignore push cleanup error during sign-out
+        }
+        await signOut(auth).catch(() => undefined);
+        await logoutServerAccount().catch(() => undefined);
+        setUser(null);
       }
+      setState((prev) => {
+        const empty = createEmptyAppState();
+        return prev.fx.source === 'live' && prev.fx.rate > 0
+          ? { ...empty, fx: prev.fx }
+          : empty;
+      });
+      setProfile({
+        displayName: '',
+        username: '',
+        email: '',
+        phoneNumber: '',
+        photoUrl: '',
+        avatarPreset: 'sky',
+        lockEnabled: false,
+        biometricEnabled: false,
+      });
       setActiveTab('overview');
       setMobileMenuOpen(false);
       setProfileModalOpen(false);
@@ -2139,13 +2531,22 @@ export default function App() {
             )}
             {group.items.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
+              const hideInPhoneDrawer =
+                id === 'ledger' ||
+                id === 'remittances' ||
+                id === 'tasks' ||
+                id === 'goals' ||
+                id === 'journal';
               return (
                 <button
                   key={id}
                   type="button"
+                  data-tour={`nav-${id}`}
                   onClick={() => navigateToTab(id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`bl-nav-item w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap cursor-pointer ${
+                  className={`bl-nav-item w-full ${
+                    hideInPhoneDrawer ? 'hidden sm:flex' : 'flex'
+                  } items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap cursor-pointer ${
                     active
                       ? 'bg-slate-900 text-white dark:bg-sky-500/18 dark:text-sky-300 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/8'
@@ -2162,6 +2563,11 @@ export default function App() {
                   {id === 'tasks' && pendingTaskCount > 0 && (
                     <span className="text-xs font-mono-num opacity-75">{pendingTaskCount}</span>
                   )}
+                  {id === 'couples365' && coupleUnreadCount > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono-num flex items-center justify-center leading-none">
+                      {coupleUnreadCount > 9 ? '9+' : coupleUnreadCount}
+                    </span>
+                  )}
                   {id === 'community' && socialUnreadCount > 0 && (
                     <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono-num flex items-center justify-center leading-none">
                       {socialUnreadCount > 9 ? '9+' : socialUnreadCount}
@@ -2172,6 +2578,27 @@ export default function App() {
             })}
           </div>
         ))}
+        <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-1">
+          <button
+            type="button"
+            onClick={openTutorial}
+            className="bl-nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/8 whitespace-nowrap cursor-pointer"
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">App Tutorial</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setInviteModalOpen(true);
+            }}
+            className="bl-nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap cursor-pointer"
+          >
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">Invite &amp; Share</span>
+          </button>
+        </div>
       </nav>
 
       {/* Minimal Sidebar Footer: Profile & Settings (FX, Install, Theme, Backups, Privacy, Help & Updates live inside Settings) */}
@@ -2180,6 +2607,7 @@ export default function App() {
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
+              data-tour="sidebar-settings"
               onClick={() => openProfileModal('settings')}
               aria-label="Open profile and settings"
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl p-1.5 -m-1.5 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
@@ -2250,10 +2678,7 @@ export default function App() {
   // Login Phase Gate
   if (!user && !localSession && !phoneSession) {
     return (
-      <AuthScreen
-        onLocalAuthenticated={handleLocalAuthenticated}
-        onGoogleAuthenticated={handleGoogleAuthenticated}
-      />
+      <AuthScreen onLocalAuthenticated={handleLocalAuthenticated} />
     );
   }
 
@@ -2297,6 +2722,57 @@ export default function App() {
     );
   }
 
+  // Blocking Pre-Use Legal Agreement & Human Verification Gate
+  if (activeAccountUid && legalCheckedUid !== activeAccountUid) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center gap-4 p-6">
+        <BrandLogo className="w-11 h-11 shadow-md animate-pulse" />
+        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+          Verifying agreement status...
+        </p>
+      </div>
+    );
+  }
+
+  if (activeAccountUid && !legalAcceptance) {
+    const handleLockLegalAgreement = async (draft: LegalAcceptanceRecord) => {
+      const existingLocal = loadLocalLegalAcceptance(activeAccountUid, LEGAL_AGREEMENT_VERSION);
+      if (existingLocal) {
+        setLegalAcceptance(existingLocal);
+        return;
+      }
+
+      const isServerAccount = Boolean(user && user.uid);
+      let finalRecord: LegalAcceptanceRecord = draft;
+
+      if (isServerAccount) {
+        try {
+          finalRecord = await createImmutableLegalAgreementDoc(activeAccountUid, draft);
+        } catch {
+          // If temporarily offline or write failed, retain immutable local receipt so UX stays smooth
+          finalRecord = draft;
+        }
+      }
+
+      const saved = saveImmutableLocalLegalAcceptance(activeAccountUid, finalRecord);
+      setLegalAcceptance(
+        finalRecord.source === 'laptop-server' || finalRecord.source === 'firestore'
+          ? finalRecord
+          : saved
+      );
+      showToast('Terms accepted and permanently locked.');
+    };
+
+    return (
+      <LegalAgreementGate
+        uid={activeAccountUid}
+        accountLabel={profile.email || profile.username || profile.displayName}
+        onAcceptAndLock={handleLockLegalAgreement}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
   // Standalone Community Phase (hides BudgetLedger top bar, sidebar, drawer, and mobile bottom nav)
   if (activeTab === 'community') {
     return (
@@ -2313,6 +2789,8 @@ export default function App() {
               title: payload.title,
               body: payload.body,
               tone: payload.tone,
+              category: payload.category,
+              actionLabel: payload.actionLabel,
               targetTab: 'community',
               onOpen: payload.onOpen,
             })
@@ -2320,60 +2798,36 @@ export default function App() {
           onExit={() => navigateToTab('overview')}
           onUnreadChange={setSocialUnreadCount}
           onToast={(msg) => showToast(msg)}
-          onRequestGoogleSignIn={() => {
-            void signInWithPopup(auth, googleProvider)
-              .then((cred) => handleGoogleAuthenticated(cred.user))
-              .catch(() => showToast('Google sign-in was cancelled or blocked.', 'error'));
+          onRequestServerSignIn={() => {
+            void handleSignOut();
           }}
         />
 
         <OfflineIndicator />
 
         {bannerNotification && (
-          <div
-            role="alert"
-            className="bl-banner-enter fixed top-[calc(0.75rem+env(safe-area-inset-top))] inset-x-3 sm:left-auto sm:right-5 sm:w-96 z-50 rounded-2xl border border-slate-700 bg-[#0F172A] text-white shadow-2xl p-3 flex items-start gap-3"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                const dest = bannerNotification.targetTab;
-                const supportTab = bannerNotification.openSupportTab;
-                const onOpen = bannerNotification.onOpen;
-                setBannerNotification(null);
-                if (onOpen) {
-                  onOpen();
-                } else if (supportTab) {
-                  navigateToTab('overview');
-                  openSupportModal(supportTab);
-                } else {
-                  navigateToTab(dest);
-                }
-              }}
-              className="flex items-start gap-3 flex-1 min-w-0 text-left cursor-pointer"
-            >
-              <BrandLogo className="w-9 h-9 rounded-xl shrink-0 shadow-sm" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-white truncate">
-                    {bannerNotification.title}
-                  </p>
-                  <span className="text-[10px] font-medium text-slate-400 shrink-0">now</span>
-                </div>
-                <p className="text-[11px] text-slate-200 mt-0.5 leading-snug line-clamp-2">
-                  {bannerNotification.body}
-                </p>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setBannerNotification(null)}
-              aria-label="Dismiss notification banner"
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <NativeNotificationBanner
+            title={bannerNotification.title}
+            body={bannerNotification.body}
+            tone={bannerNotification.tone}
+            category={bannerNotification.category}
+            actionLabel={bannerNotification.actionLabel}
+            onActivate={() => {
+              const dest = bannerNotification.targetTab;
+              const supportTab = bannerNotification.openSupportTab;
+              const onOpen = bannerNotification.onOpen;
+              setBannerNotification(null);
+              if (onOpen) {
+                onOpen();
+              } else if (supportTab) {
+                navigateToTab('overview');
+                openSupportModal(supportTab);
+              } else {
+                navigateToTab(dest);
+              }
+            }}
+            onDismiss={() => setBannerNotification(null)}
+          />
         )}
 
         {toast && (
@@ -2452,10 +2906,25 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar Contract (single-row, concise, safe-area aware for installed PWA) */}
         <header className="sticky top-0 z-20 border-b bl-header-bg backdrop-blur-xl pt-[env(safe-area-inset-top)]">
-          <div className="h-14 sm:h-16 px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div
+            className={`h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 ${
+              activeTab === 'overview' ||
+              activeTab === 'ledger' ||
+              activeTab === 'history' ||
+              activeTab === 'calendar' ||
+              activeTab === 'remittances' ||
+              activeTab === 'tasks' ||
+              activeTab === 'goals' ||
+              activeTab === 'journal' ||
+              activeTab === 'markets'
+                ? 'px-3 sm:px-4 lg:px-5'
+                : 'px-3.5 sm:px-6 lg:px-8'
+            }`}
+          >
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
+                data-tour="menu-toggle"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Open navigation menu"
                 className="lg:hidden p-2 -ml-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 shrink-0 cursor-pointer"
@@ -2471,6 +2940,22 @@ export default function App() {
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               <button
                 type="button"
+                data-tour="top-calendar"
+                onClick={() => navigateToTab('calendar')}
+                aria-label="Open Monthly Budget Calendar"
+                title="Budget Calendar & Analytics"
+                className={`relative w-9 h-9 sm:w-auto sm:h-auto sm:p-2 rounded-full sm:rounded-xl bl-card-inset flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  activeTab === 'calendar'
+                    ? 'text-sky-600 dark:text-sky-400 ring-1 ring-sky-500/40'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <CalendarDays className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                data-tour="top-community"
                 onClick={() => navigateToTab('community')}
                 aria-label={`Open Community${socialUnreadCount > 0 ? ` (${socialUnreadCount} unread)` : ''}`}
                 title="Open Community"
@@ -2489,6 +2974,18 @@ export default function App() {
 
               <button
                 type="button"
+                data-tour="top-invite"
+                onClick={() => setInviteModalOpen(true)}
+                aria-label="Invite and share BudgetLedger"
+                title="Invite & Share"
+                className="relative w-9 h-9 sm:w-auto sm:h-auto sm:p-2 rounded-full sm:rounded-xl bl-card-inset text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                data-tour="top-notifications"
                 onClick={() => setNotificationsModalOpen(true)}
                 aria-label="Notifications and alerts"
                 className="relative w-9 h-9 sm:w-auto sm:h-auto sm:p-2 rounded-full sm:rounded-xl bl-card-inset text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
@@ -2503,6 +3000,7 @@ export default function App() {
               </button>
 
               <select
+                data-tour="period-desktop"
                 aria-label="Active month filter"
                 value={state.activeMonth}
                 onChange={(e) => {
@@ -2521,6 +3019,7 @@ export default function App() {
 
               <button
                 type="button"
+                data-tour="top-devey"
                 onClick={() => setAiModalOpen(true)}
                 aria-label={
                   state.assistantName?.trim() && state.assistantName.trim() !== 'BudgetLedger AI'
@@ -2544,6 +3043,7 @@ export default function App() {
             <div className="sm:hidden px-4 py-1.5 border-t border-slate-200/60 dark:border-white/[0.06] flex items-center justify-between gap-2 text-xs">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Active period</span>
               <select
+                data-tour="period-mobile"
                 aria-label="Active month filter (mobile)"
                 value={state.activeMonth}
                 onChange={(e) => {
@@ -2567,14 +3067,38 @@ export default function App() {
           )}
         </header>
 
-        {/* Active View Viewport (supports horizontal swipe between tabs on mobile) */}
+        {/* Active View Viewport (supports smooth, non-sensitive horizontal swipe between tabs on mobile) */}
         <main
           onTouchStart={handleMainTouchStart}
+          onTouchMove={handleMainTouchMove}
           onTouchEnd={handleMainTouchEnd}
-          className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1360px] w-full mx-auto"
+          onTouchCancel={() => {
+            touchSwipeRef.current = null;
+            setMainDragX(0);
+          }}
+          className={`flex-1 w-full overflow-x-clip ${
+            activeTab === 'couples365'
+              ? 'px-0 py-0 sm:px-0 sm:py-0 lg:px-5 lg:py-4 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-5 max-w-none'
+              : activeTab === 'overview' ||
+                  activeTab === 'ledger' ||
+                  activeTab === 'history' ||
+                  activeTab === 'calendar' ||
+                  activeTab === 'remittances' ||
+                  activeTab === 'tasks' ||
+                  activeTab === 'goals' ||
+                  activeTab === 'journal' ||
+                  activeTab === 'markets'
+                ? 'px-2.5 py-2.5 sm:px-4 sm:py-4 lg:px-5 lg:py-5 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-5 max-w-none'
+                : 'p-3.5 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1360px] mx-auto'
+          }`}
         >
           <div
             key={activeTab}
+            style={
+              mainDragX !== 0
+                ? { transform: `translate3d(${mainDragX}px, 0, 0)`, transition: 'none' }
+                : undefined
+            }
             className={
               navDirection === 'next'
                 ? 'bl-page-enter-next'
@@ -2605,10 +3129,43 @@ export default function App() {
               transactions={state.transactions}
               activeMonth={state.activeMonth}
               exchangeRate={state.fx.rate}
+              openingNtdBalance={state.budgets.openingNtdBalance}
+              openingPhpVaultBalance={state.budgets.openingPhpVaultBalance}
+              accountHolderName={profile.displayName || user?.displayName || profile.username || undefined}
               onAddTransaction={handleAddTransaction}
               onUpdateTransaction={handleUpdateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
               onOpenBudgetModal={() => setBudgetModalOpen(true)}
+              onOpenHistory={() => navigateToTab('history')}
+              onToast={(msg) => showToast(msg)}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <BudgetHistoryView
+              state={state}
+              accountHolderName={profile.displayName || user?.displayName || profile.username || undefined}
+              onOpenMonthInLedger={(ym) => {
+                setState((prev) => ({ ...prev, activeMonth: ym }));
+                if (user) persist(updateUserPreferences(user.uid, { activeMonth: ym }));
+                navigateToTab('ledger');
+              }}
+              onToast={(msg) => showToast(msg)}
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <BudgetCalendarView
+              state={state}
+              onSelectMonth={(nextMonth) => {
+                setState((prev) => ({ ...prev, activeMonth: nextMonth }));
+                if (user) persist(updateUserPreferences(user.uid, { activeMonth: nextMonth }));
+              }}
+              onOpenBudgetModal={() => setBudgetModalOpen(true)}
+              onAddTransaction={handleAddTransaction}
+              onPayAndLogTask={handlePayAndLogTask}
+              onAddTask={handleAddTask}
+              onAddGoal={handleAddGoal}
             />
           )}
 
@@ -2616,6 +3173,11 @@ export default function App() {
             <RemittancesView
               transactions={state.transactions}
               liveRate={state.fx.rate}
+              rateProvider={state.fx.provider}
+              rateUpdatedAt={state.fx.updatedAt}
+              rateSource={state.fx.source}
+              rateRefreshing={rateRefreshing}
+              onRefreshRate={() => void refreshExchangeRate(true, false)}
               targetRate={state.targetRemittanceRate ?? DEFAULT_TARGET_REMITTANCE_RATE}
               activeMonth={state.activeMonth}
               theme={themePolarity}
@@ -2650,25 +3212,48 @@ export default function App() {
               onWithdrawGoal={handleWithdrawGoal}
               onDeleteDeposit={handleDeleteGoalDeposit}
               onDeleteGoal={handleDeleteGoal}
+              onUpdateGoalVisual={handleUpdateGoalVisual}
+              onOpenCouples365={() => navigateToTab('couples365')}
+            />
+          )}
+
+          {activeTab === 'couples365' && (
+            <Couples365View
+              uid={activeAccountUid ?? 'local'}
+              displayName={profile.displayName || user?.displayName || profile.username || 'You'}
+              photoUrl={profile.photoUrl}
+              avatarPreset={profile.avatarPreset}
+              exchangeRate={state.fx.rate}
+              authUser={user}
+              notifications={coupleNotifs}
+              onToast={showToast}
             />
           )}
 
           {activeTab === 'journal' && (
             <JournalView
               journalEntries={state.journalEntries ?? []}
+              journalBook={state.journalBook}
+              defaultAuthorName={profile?.displayName || user?.displayName || 'Personal Author'}
               personalTodos={state.personalTodos ?? []}
               plannerItems={state.plannerItems ?? []}
               bills={state.tasks}
               onSaveJournalEntry={handleSaveJournalEntry}
               onDeleteJournalEntry={handleDeleteJournalEntry}
+              onSaveJournalBook={handleSaveJournalBook}
               onAddTodo={handleAddPersonalTodo}
               onToggleTodo={handleTogglePersonalTodo}
               onDeleteTodo={handleDeletePersonalTodo}
               onAddPlannerItem={handleAddPlannerItem}
               onTogglePlannerItem={handleTogglePlannerItem}
               onDeletePlannerItem={handleDeletePlannerItem}
+              onToast={showToast}
             />
           )}
+
+            {activeTab === 'markets' && (
+              <StockMarketView ntdToPhpRate={state.fx.rate} />
+            )}
 
             {activeTab === 'calculator' && (
               <CalculatorView exchangeRate={state.fx.rate} theme={themePolarity} />
@@ -2731,20 +3316,19 @@ export default function App() {
         onChangeUpdateSettings={handleUpdateSettingsChange}
         onMarkUpdatesRead={handleMarkUpdatesRead}
         onOpenPrivacy={() => setPrivacyModalOpen(true)}
+        onStartTutorial={openTutorial}
         onCheckForUpdate={handleCheckForUpdate}
+        acceptedLegalRecord={legalAcceptance}
       />
 
       {(() => {
-        const currentProvider: LocalCredentialProvider = user
-          ? user.providerData.some((p) => p.providerId === 'phone')
-            ? 'phone'
-            : 'google'
-          : phoneSession
-            ? 'phone'
-            : localSession?.linkedProvider ?? 'local';
+        const currentProvider: LocalCredentialProvider = phoneSession
+          ? 'phone'
+          : localSession?.linkedProvider ?? 'local';
         const needsCredentialSetup =
           credentialRevision >= 0 &&
-          Boolean(user || phoneSession) &&
+          !user &&
+          Boolean(phoneSession) &&
           Boolean(activeAccountUid) &&
           !workspaceLoading &&
           !isLocked &&
@@ -2763,7 +3347,7 @@ export default function App() {
             />
 
             <WhatsNewPopupModal
-              open={whatsNewPopupOpen && !isLocked && !needsCredentialSetup && Boolean(activeAccountUid)}
+              open={whatsNewPopupOpen && !tutorialOpen && !isLocked && !needsCredentialSetup && Boolean(activeAccountUid)}
               releases={getUnreadReleases(updateSettings.lastSeenVersion, APP_RELEASES)}
               liveUpdate={liveUpdate}
         onDismiss={() => {
@@ -2880,6 +3464,7 @@ export default function App() {
           onLockNow={() => setIsLocked(true)}
           onOpenBudgetModal={() => setBudgetModalOpen(true)}
           onOpenSupportInfo={openSupportModal}
+          onOpenTutorial={openTutorial}
           onOpenPrivacy={() => setPrivacyModalOpen(true)}
           localEncryptionActive={localEncryptionActive}
           localAccountUid={
@@ -2933,6 +3518,7 @@ export default function App() {
               <button
                 key={id}
                 type="button"
+                data-tour={`bottom-${id}`}
                 onClick={() => navigateToTab(id)}
                 aria-current={active ? 'page' : undefined}
                 className={`relative flex flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-semibold transition-all duration-200 active:scale-90 cursor-pointer ${
@@ -2963,51 +3549,29 @@ export default function App() {
       {/* Offline Connectivity Indicator */}
       <OfflineIndicator />
 
-      {/* Phone Heads-Up Top Notification Pop-Up Banner */}
+      {/* Native App Heads-Up Notification Banner */}
       {bannerNotification && (
-        <div
-          role="alert"
-          className="bl-banner-enter fixed top-[calc(0.75rem+env(safe-area-inset-top))] inset-x-3 sm:left-auto sm:right-5 sm:w-96 z-50 rounded-2xl border border-slate-700 bg-[#0F172A] text-white shadow-2xl p-3 flex items-start gap-3"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              const dest = bannerNotification.targetTab;
-              const supportTab = bannerNotification.openSupportTab;
-              const onOpen = bannerNotification.onOpen;
-              setBannerNotification(null);
-              if (onOpen) {
-                onOpen();
-              } else if (supportTab) {
-                openSupportModal(supportTab);
-              } else {
-                navigateToTab(dest);
-              }
-            }}
-            className="flex items-start gap-3 flex-1 min-w-0 text-left cursor-pointer"
-          >
-            <BrandLogo className="w-9 h-9 rounded-xl shrink-0 shadow-sm" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-white truncate">
-                  {bannerNotification.title}
-                </p>
-                <span className="text-[10px] font-medium text-slate-400 shrink-0">now</span>
-              </div>
-              <p className="text-[11px] text-slate-200 mt-0.5 leading-snug line-clamp-2">
-                {bannerNotification.body}
-              </p>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setBannerNotification(null)}
-            aria-label="Dismiss notification banner"
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <NativeNotificationBanner
+          title={bannerNotification.title}
+          body={bannerNotification.body}
+          tone={bannerNotification.tone}
+          category={bannerNotification.category}
+          actionLabel={bannerNotification.actionLabel}
+          onActivate={() => {
+            const dest = bannerNotification.targetTab;
+            const supportTab = bannerNotification.openSupportTab;
+            const onOpen = bannerNotification.onOpen;
+            setBannerNotification(null);
+            if (onOpen) {
+              onOpen();
+            } else if (supportTab) {
+              openSupportModal(supportTab);
+            } else {
+              navigateToTab(dest);
+            }
+          }}
+          onDismiss={() => setBannerNotification(null)}
+        />
       )}
 
       {/* Non-blocking Toast */}
@@ -3028,6 +3592,22 @@ export default function App() {
           {toast.message}
         </div>
       )}
+      <AppTutorialModal
+        open={tutorialOpen && !isLocked && Boolean(activeAccountUid)}
+        onClose={handleCloseTutorial}
+        onNavigateTab={navigateToTab}
+        assistantName={
+          state.assistantName?.trim() && state.assistantName.trim() !== 'BudgetLedger AI'
+            ? state.assistantName.trim()
+            : 'Devey'
+        }
+        autoSpeak={state.assistantAutoSpeak ?? true}
+      />
+      <InviteShareModal
+        open={inviteModalOpen && !isLocked && Boolean(activeAccountUid)}
+        onClose={() => setInviteModalOpen(false)}
+        onToast={showToast}
+      />
     </div>
   );
 }

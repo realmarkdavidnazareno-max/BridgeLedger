@@ -17,21 +17,54 @@ export interface SongCategoryOption {
 
 export const SONG_CATEGORIES: ReadonlyArray<SongCategoryOption> = [
   { id: 'all', label: 'All' },
+  { id: 'english', label: 'English' },
   { id: 'opm', label: 'OPM' },
-  { id: 'mandopop', label: 'Mandopop' },
   { id: 'pop', label: 'Pop' },
-  { id: 'kpop', label: 'K-Pop' },
-  { id: 'lofi', label: 'Lo-Fi' },
   { id: 'rnb', label: 'R&B' },
-  { id: 'hiphop', label: 'Hip-Hop' },
   { id: 'acoustic', label: 'Acoustic' },
+  { id: 'love', label: 'Love' },
   { id: 'indie', label: 'Indie' },
   { id: 'rock', label: 'Rock' },
+  { id: 'mandopop', label: 'Mandopop' },
+  { id: 'kpop', label: 'K-Pop' },
+  { id: 'lofi', label: 'Lo-Fi' },
+  { id: 'hiphop', label: 'Hip-Hop' },
   { id: 'edm', label: 'EDM' },
   { id: 'jazz', label: 'Jazz' },
-  { id: 'love', label: 'Love' },
   { id: 'travel', label: 'Travel' },
 ];
+
+export const QUICK_OPM_SEARCHES: ReadonlyArray<string> = [
+  'Ben&Ben',
+  'Cup of Joe',
+  'SB19',
+  'BINI',
+  'Moira Dela Torre',
+  'Arthur Nery',
+  'Zack Tabudlo',
+  'TJ Monterde',
+  'Eraserheads',
+  'Parokya ni Edgar',
+  'Maki',
+  'Dionela',
+];
+
+export const QUICK_ENGLISH_SEARCHES: ReadonlyArray<string> = [
+  'Taylor Swift',
+  'Bruno Mars',
+  'Coldplay',
+  'Ed Sheeran',
+  'Billie Eilish',
+  'The Weeknd',
+  'Adele',
+  'SZA',
+  'Maroon 5',
+  'Lauv',
+  'Sabrina Carpenter',
+  'Shawn Mendes',
+];
+
+const NON_ENGLISH_ONLY_CATEGORIES = new Set<string>(['opm', 'mandopop', 'kpop']);
 
 const CATEGORY_LABELS = new Map<string, string>(
   SONG_CATEGORIES.map((cat) => [cat.id, cat.label])
@@ -76,7 +109,9 @@ export function filterSongCatalog(
   const q = queryText.trim().toLowerCase();
 
   return songs.filter((song) => {
-    if (normalizedCat !== 'all' && song.category !== normalizedCat) {
+    if (normalizedCat === 'english') {
+      if (NON_ENGLISH_ONLY_CATEGORIES.has(song.category)) return false;
+    } else if (normalizedCat !== 'all' && song.category !== normalizedCat) {
       return false;
     }
     if (!q) return true;

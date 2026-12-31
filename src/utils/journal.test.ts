@@ -2,12 +2,20 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addDaysIso,
+  canSaveJournalEntry,
   filterAndSortJournal,
   filterAndSortTodos,
   formatRelativeUpdateTime,
   getDaySummary,
+  getJournalEntryMediaLabel,
+  getJournalEntryPhotos,
+  getJournalMoodDisplay,
   getMonthGrid,
   getWeekDates,
+  MAX_CUSTOM_MOOD_LENGTH,
+  MAX_JOURNAL_PHOTOS,
+  sanitizeCustomMood,
+  sanitizeJournalMedia,
   shiftYearMonth,
 } from './journal';
 import { matchSingleBankId, BANK_QUICK_PICKS } from './bankBrand';
@@ -72,6 +80,64 @@ describe('Journal & planner helpers', () => {
     assert.equal(formatRelativeUpdateTime('2026-12-21T09:59:40Z', base), 'Just now');
     assert.equal(formatRelativeUpdateTime('2026-12-21T09:55:00Z', base), '5m ago');
     assert.equal(formatRelativeUpdateTime('2026-12-21T07:00:00Z', base), '3h ago');
+  });
+
+  it('sanitizes journal photo and video attachments safely', () => {
+    const photoUrls = Array.from(
+      { length: MAX_JOURNAL_PHOTOS + 2 },
+      (_, idx) => `/api/social/media/photo-${idx}.jpg`
+    );
+    const extracted = getJournalEntryPhotos({
+      mediaType: 'image',
+      mediaUrl: photoUrls[0],
+      mediaUrls: [...photoUrls, 'javascript:alert(1)'],
+    });
+    assert.equal(extracted.length, MAX_JOURNAL_PHOTOS);
+    assert.equal(extracted[0], '/api/social/media/photo-0.jpg');
+
+    const video = sanitizeJournalMedia({
+      mediaType: 'video',
+      mediaUrl: '/api/social/media/clip-123.mp4',
+      mediaUrls: ['/api/social/media/ignored.jpg'],
+    });
+    assert.deepEqual(video, {
+      mediaType: 'video',
+      mediaUrl: '/api/social/media/clip-123.mp4',
+    });
+    assert.equal(getJournalEntryMediaLabel(video), 'Video');
+
+    const rejected = sanitizeJournalMedia({
+      mediaType: 'video',
+      mediaUrl: 'http://insecure.example.com/v.mp4',
+    });
+    assert.deepEqual(rejected, { mediaType: 'none', mediaUrl: '' });
+
+    assert.equal(
+      canSaveJournalEntry({ title: '', content: '', mediaType: 'image', mediaUrl: '/api/social/media/a.jpg' }),
+      true
+    );
+    assert.equal(
+      canSaveJournalEntry({ title: '', content: '', mediaType: 'none', mediaUrl: '' }),
+      false
+    );
+  });
+
+  it('supports custom "other" mood labels and searches them', () => {
+    assert.equal(sanitizeCustomMood('   Hopeful  '), 'Hopeful');
+    assert.equal(sanitizeCustomMood('   '), undefined);
+    const tooLong = 'x'.repeat(MAX_CUSTOM_MOOD_LENGTH + 15);
+    assert.equal(sanitizeCustomMood(tooLong)?.length, MAX_CUSTOM_MOOD_LENGTH);
+
+    assert.equal(getJournalMoodDisplay({ mood: 'other', customMood: 'Hopeful' }), 'Hopeful');
+    assert.equal(getJournalMoodDisplay({ mood: 'other', customMood: '   ' }), 'Other');
+    assert.equal(getJournalMoodDisplay({ mood: 'great', customMood: 'Ignored' }), 'Great');
+
+    const entries: JournalEntry[] = [
+      { id: 'a', date: '2026-12-26', title: 'Late shift', content: 'Long day', mood: 'other', customMood: 'Exhausted', updatedAt: '2026-12-26T10:00:00Z' },
+      { id: 'b', date: '2026-12-25', title: 'Holiday', content: 'Family dinner', mood: 'grateful', updatedAt: '2026-12-25T10:00:00Z' },
+    ];
+    assert.deepEqual(filterAndSortJournal(entries, 'exhausted').map((e) => e.id), ['a']);
+    assert.deepEqual(filterAndSortJournal(entries, '', 'other').map((e) => e.id), ['a']);
   });
 });
 

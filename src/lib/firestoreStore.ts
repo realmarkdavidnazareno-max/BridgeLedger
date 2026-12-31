@@ -1,24 +1,21 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
-  limit,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
-  writeBatch,
+  type Timestamp,
 } from 'firebase/firestore';
 import type {
   AppState,
   BudgetLimits,
   GoalDeposit,
+  GoalVisualStyle,
+  GoalVisualType,
+  JournalBookSettings,
   JournalEntry,
-  JournalMood,
   PersonalTodo,
   PlannerItem,
   SavingsGoal,
@@ -29,837 +26,758 @@ import type {
 } from '../types';
 import { createEmptyAppState } from '../utils/finance';
 import { DEFAULT_TARGET_REMITTANCE_RATE } from '../utils/remittance';
-import { isSafeAvatarUrl } from '../utils/security';
 import { normalizeThemeId } from '../utils/themes';
-import { db, handleFirestoreError, OperationType } from './firebase';
-
-function sanitizeId(raw: string, prefix = 'id'): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
-  if (cleaned.length > 0) return cleaned;
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function clampStr(val: string, maxLen: number): string {
-  return val.trim().slice(0, maxLen);
-}
-
-function validDateOrToday(raw: string | undefined): string {
-  if (raw && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)) return raw;
-  return new Date().toISOString().slice(0, 10);
-}
-
-function validMonthOrNow(raw: string | undefined): string {
-  if (raw && /^[0-9]{4}-[0-9]{2}$/.test(raw)) return raw;
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function clampNum(val: number | undefined, min: number, max: number, fallback = 0): number {
-  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
-  return Math.min(max, Math.max(min, val));
-}
-
-function buildTxPayload(uid: string, tx: Transaction, includeCreatedAt: boolean) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    title: clampStr(tx.title || 'Untitled entry', 160) || 'Untitled entry',
-    amount: clampNum(tx.amount, 0.01, 1_000_000_000, 1),
-    currency: tx.currency === 'PHP' ? 'PHP' : 'NTD',
-    type: tx.type === 'income' || tx.type === 'remittance' ? tx.type : 'expense',
-    category: clampStr(tx.category || 'Other', 60) || 'Other',
-    date: validDateOrToday(tx.date),
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (tx.note && tx.note.trim()) payload.note = clampStr(tx.note, 500);
-  if (typeof tx.convertedPhpAmount === 'number' && Number.isFinite(tx.convertedPhpAmount) && tx.convertedPhpAmount >= 0) {
-    payload.convertedPhpAmount = clampNum(tx.convertedPhpAmount, 0, 1_000_000_000, 0);
-  }
-  if (typeof tx.lockedRate === 'number' && Number.isFinite(tx.lockedRate) && tx.lockedRate > 0) {
-    payload.lockedRate = clampNum(tx.lockedRate, 0.0001, 100, 1.82);
-  }
-  return payload;
-}
-
-function buildTaskPayload(uid: string, task: TaskItem, includeCreatedAt: boolean) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    title: clampStr(task.title || 'Untitled bill', 160) || 'Untitled bill',
-    dueDate: validDateOrToday(task.dueDate),
-    currency: task.currency === 'PHP' ? 'PHP' : 'NTD',
-    category: clampStr(task.category || 'Other', 60) || 'Other',
-    priority: task.priority === 'high' || task.priority === 'low' ? task.priority : 'medium',
-    completed: Boolean(task.completed),
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (typeof task.amount === 'number' && Number.isFinite(task.amount) && task.amount >= 0) {
-    payload.amount = clampNum(task.amount, 0, 1_000_000_000, 0);
-  }
-  if (typeof task.recurring === 'boolean') payload.recurring = task.recurring;
-  if (task.note && task.note.trim()) payload.note = clampStr(task.note, 500);
-  return payload;
-}
-
-function buildGoalPayload(uid: string, goal: SavingsGoal, includeCreatedAt: boolean) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    title: clampStr(goal.title || 'Untitled goal', 160) || 'Untitled goal',
-    region: goal.region === 'TW' ? 'TW' : 'PH',
-    currency: goal.currency === 'NTD' ? 'NTD' : 'PHP',
-    targetAmount: clampNum(goal.targetAmount, 1, 1_000_000_000, 1),
-    currentAmount: clampNum(goal.currentAmount, 0, 1_000_000_000, 0),
-    targetDate: validDateOrToday(goal.targetDate),
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (goal.institution && goal.institution.trim()) payload.institution = clampStr(goal.institution, 120);
-  if (goal.note && goal.note.trim()) payload.note = clampStr(goal.note, 500);
-  return payload;
-}
-
-function buildDepositPayload(uid: string, dep: GoalDeposit) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    date: validDateOrToday(dep.date),
-    amount: clampNum(dep.amount, 0.01, 1_000_000_000, 1),
-    createdAt: serverTimestamp(),
-  };
-  if (dep.note && dep.note.trim()) payload.note = clampStr(dep.note, 300);
-  return payload;
-}
-
-const VALID_MOODS: JournalMood[] = ['great', 'good', 'calm', 'stressed', 'grateful'];
-
-function buildJournalPayload(uid: string, entry: JournalEntry, includeCreatedAt: boolean) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    date: validDateOrToday(entry.date),
-    title: clampStr(entry.title || 'Untitled note', 140) || 'Untitled note',
-    content: clampStr(entry.content || '', 4000),
-    mood: VALID_MOODS.includes(entry.mood) ? entry.mood : 'good',
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (entry.gratitude && entry.gratitude.trim()) {
-    payload.gratitude = clampStr(entry.gratitude, 600);
-  }
-  return payload;
-}
-
-function buildTodoPayload(uid: string, todo: PersonalTodo, includeCreatedAt: boolean) {
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    title: clampStr(todo.title || 'Untitled task', 180) || 'Untitled task',
-    done: Boolean(todo.done),
-    priority: todo.priority === 'high' || todo.priority === 'low' ? todo.priority : 'medium',
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (todo.dueDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(todo.dueDate)) {
-    payload.dueDate = todo.dueDate;
-  }
-  if (todo.category && todo.category.trim()) {
-    payload.category = clampStr(todo.category, 40);
-  }
-  return payload;
-}
-
-function buildPlannerPayload(uid: string, item: PlannerItem, includeCreatedAt: boolean) {
-  const kind =
-    item.kind === 'habit' || item.kind === 'goal' || item.kind === 'note' ? item.kind : 'plan';
-  const payload: Record<string, unknown> = {
-    ownerId: uid,
-    date: validDateOrToday(item.date),
-    title: clampStr(item.title || 'Untitled plan', 180) || 'Untitled plan',
-    done: Boolean(item.done),
-    kind,
-    updatedAt: serverTimestamp(),
-  };
-  if (includeCreatedAt) payload.createdAt = serverTimestamp();
-  if (item.startTime && item.startTime.trim()) {
-    payload.startTime = clampStr(item.startTime, 5);
-  }
-  if (item.note && item.note.trim()) {
-    payload.note = clampStr(item.note, 500);
-  }
-  return payload;
-}
+import type { LegalAcceptanceRecord } from '../utils/legalAgreement';
+import { db } from './firebase';
+import { apiFetch } from './laptopClient';
 
 export interface LoadedWorkspace {
   state: AppState;
   profile: UserProfileData;
 }
 
-function buildDefaultUsername(user: User, preferred?: string): string {
-  const seed = (preferred || user.email?.split('@')[0] || user.displayName || user.phoneNumber || 'user')
+function validMonthOrNow(raw: unknown): string {
+  if (typeof raw === 'string' && /^[0-9]{4}-[0-9]{2}$/.test(raw)) return raw;
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function validDateOrToday(raw: unknown): string {
+  if (typeof raw === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)) return raw;
+  return new Date().toISOString().slice(0, 10);
+}
+
+function sanitizeUsername(raw: string | undefined, uid: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/^@+/, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]/g, '')
     .slice(0, 30);
-  if (seed.length >= 3) return seed;
-  return `user_${user.uid.slice(0, 6).toLowerCase()}`;
+  if (cleaned.length > 0) return cleaned;
+  return `user_${uid.slice(0, 6).toLowerCase()}`;
 }
 
+function sanitizePhotoUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 350_000) return '';
+  if (
+    /^https:\/\/.*$/i.test(trimmed) ||
+    (trimmed.startsWith('/api/social/media/') && !trimmed.includes('..') && trimmed.length <= 2000) ||
+    /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+function timestampToIso(raw: unknown): string {
+  if (raw && typeof (raw as Timestamp).toDate === 'function') {
+    return (raw as Timestamp).toDate().toISOString();
+  }
+  if (typeof raw === 'string' && raw) return raw;
+  return new Date().toISOString();
+}
+
+function hasWorkspaceRecords(state: AppState): boolean {
+  return (
+    (state.transactions?.length ?? 0) > 0 ||
+    (state.tasks?.length ?? 0) > 0 ||
+    (state.goals?.length ?? 0) > 0 ||
+    (state.journalEntries?.length ?? 0) > 0 ||
+    (state.personalTodos?.length ?? 0) > 0 ||
+    (state.plannerItems?.length ?? 0) > 0 ||
+    (state.budgets?.ntdMonthlyBudget ?? 0) > 0 ||
+    (state.budgets?.phpMonthlyBudget ?? 0) > 0 ||
+    (state.budgets?.openingNtdBalance ?? 0) > 0 ||
+    (state.budgets?.openingPhpVaultBalance ?? 0) > 0
+  );
+}
+
+const inflightPersonalMigrations = new Map<string, Promise<LoadedWorkspace | null>>();
+
 /**
- * Ensures the signed-in user has a profile document in Firestore.
- * First-time accounts start completely fresh: zero balance, zero plans, zero goals.
+ * Best-effort, one-time carry-over of an existing Firebase Cloud Firestore personal ledger
+ * onto the free Laptop Disk Server (`LAPTOP_DB_DIR`). Never throws on quota/offline errors.
  */
+async function pullLegacyFirestoreWorkspaceOnce(
+  user: User,
+  preferredUsername?: string
+): Promise<LoadedWorkspace | null> {
+  const uid = user.uid;
+  const sentinelKey = `bl_fb_personal_migrated_v1_${uid}`;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage.getItem(sentinelKey) === '1') {
+      return null;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  const existing = inflightPersonalMigrations.get(uid);
+  if (existing) return existing;
+
+  const task = (async (): Promise<LoadedWorkspace | null> => {
+    try {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (!snap.exists()) {
+        try {
+          window.localStorage.setItem(sentinelKey, '1');
+        } catch {
+          // Ignore
+        }
+        return null;
+      }
+
+      const p = snap.data() as Record<string, unknown>;
+      const empty = createEmptyAppState();
+
+      const readSub = async (subName: string): Promise<Array<{ id: string } & Record<string, unknown>>> => {
+        const q = query(collection(db, 'users', uid, subName), where('ownerId', '==', uid));
+        const subSnap = await getDocs(q);
+        return subSnap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as { id: string } & Record<string, unknown>
+        );
+      };
+
+      const [txRows, taskRows, goalRows, journalRows, todoRows, plannerRows] = await Promise.all([
+        readSub('transactions').catch(() => []),
+        readSub('tasks').catch(() => []),
+        readSub('goals').catch(() => []),
+        readSub('journal').catch(() => []),
+        readSub('todos').catch(() => []),
+        readSub('planner').catch(() => []),
+      ]);
+
+      const goals: SavingsGoal[] = await Promise.all(
+        goalRows.map(async (g) => {
+          let depositHistory: GoalDeposit[] = [];
+          try {
+            const depSnap = await getDocs(
+              query(collection(db, 'users', uid, 'goals', g.id, 'deposits'), where('ownerId', '==', uid))
+            );
+            depositHistory = depSnap.docs
+              .map((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                return {
+                  id: d.id,
+                  date: String(raw.date || ''),
+                  amount: Number(raw.amount || 0),
+                  note: typeof raw.note === 'string' ? raw.note : undefined,
+                };
+              })
+              .sort((a, b) => b.date.localeCompare(a.date));
+          } catch {
+            // Non-blocking
+          }
+          return {
+            id: g.id,
+            title: String(g.title || ''),
+            region: g.region === 'TW' ? 'TW' : 'PH',
+            currency: g.currency === 'NTD' ? 'NTD' : 'PHP',
+            targetAmount: Number(g.targetAmount || 0),
+            currentAmount: Number(g.currentAmount || 0),
+            targetDate: String(g.targetDate || ''),
+            institution: typeof g.institution === 'string' ? g.institution : undefined,
+            note: typeof g.note === 'string' ? g.note : undefined,
+            visualType: typeof g.visualType === 'string' ? (g.visualType as GoalVisualType) : undefined,
+            visualStyle: typeof g.visualStyle === 'string' ? (g.visualStyle as GoalVisualStyle) : undefined,
+            depositHistory,
+          };
+        })
+      );
+
+      const transactions: Transaction[] = txRows
+        .map((t) => ({
+          id: t.id,
+          title: String(t.title || ''),
+          amount: Number(t.amount || 0),
+          currency: t.currency === 'PHP' ? ('PHP' as const) : ('NTD' as const),
+          type:
+            t.type === 'income' || t.type === 'remittance'
+              ? (t.type as 'income' | 'remittance')
+              : ('expense' as const),
+          category: String(t.category || 'Other'),
+          date: String(t.date || ''),
+          note: typeof t.note === 'string' ? t.note : undefined,
+          convertedPhpAmount:
+            typeof t.convertedPhpAmount === 'number' ? t.convertedPhpAmount : undefined,
+          lockedRate: typeof t.lockedRate === 'number' ? t.lockedRate : undefined,
+        }))
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      const tasks: TaskItem[] = taskRows
+        .map((t) => ({
+          id: t.id,
+          title: String(t.title || ''),
+          dueDate: String(t.dueDate || ''),
+          amount: typeof t.amount === 'number' ? t.amount : undefined,
+          currency: t.currency === 'PHP' ? ('PHP' as const) : ('NTD' as const),
+          category: String(t.category || 'Rent & Utilities'),
+          priority:
+            t.priority === 'low' || t.priority === 'high'
+              ? (t.priority as 'low' | 'high')
+              : ('medium' as const),
+          completed: Boolean(t.completed),
+          recurring: typeof t.recurring === 'boolean' ? t.recurring : undefined,
+          note: typeof t.note === 'string' ? t.note : undefined,
+        }))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+      const journalEntries: JournalEntry[] = journalRows
+        .map((j) => ({
+          id: j.id,
+          date: String(j.date || ''),
+          title: String(j.title || ''),
+          content: String(j.content || ''),
+          mood: (j.mood as JournalEntry['mood']) || 'calm',
+          customMood: typeof j.customMood === 'string' ? j.customMood : undefined,
+          gratitude: typeof j.gratitude === 'string' ? j.gratitude : undefined,
+          mediaType: (j.mediaType as JournalEntry['mediaType']) || undefined,
+          mediaUrl: typeof j.mediaUrl === 'string' ? j.mediaUrl : undefined,
+          mediaUrls: Array.isArray(j.mediaUrls) ? (j.mediaUrls as string[]) : undefined,
+          audioUrl: typeof j.audioUrl === 'string' ? j.audioUrl : undefined,
+          audioTitle: typeof j.audioTitle === 'string' ? j.audioTitle : undefined,
+          createdAt: timestampToIso(j.createdAt),
+          updatedAt: timestampToIso(j.updatedAt || j.createdAt),
+        }))
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      const personalTodos: PersonalTodo[] = todoRows.map((td) => ({
+        id: td.id,
+        title: String(td.title || ''),
+        done: Boolean(td.done),
+        priority:
+          td.priority === 'low' || td.priority === 'high'
+            ? (td.priority as 'low' | 'high')
+            : ('medium' as const),
+        dueDate: typeof td.dueDate === 'string' ? td.dueDate : undefined,
+        category: typeof td.category === 'string' ? td.category : undefined,
+        createdAt: timestampToIso(td.createdAt),
+      }));
+
+      const plannerItems: PlannerItem[] = plannerRows.map((pl) => ({
+        id: pl.id,
+        date: String(pl.date || ''),
+        title: String(pl.title || ''),
+        startTime: typeof pl.startTime === 'string' ? pl.startTime : undefined,
+        done: Boolean(pl.done),
+        kind:
+          pl.kind === 'habit' || pl.kind === 'goal' || pl.kind === 'note'
+            ? (pl.kind as PlannerItem['kind'])
+            : ('plan' as const),
+        note: typeof pl.note === 'string' ? pl.note : undefined,
+      }));
+
+      const migratedProfile: UserProfileData = {
+        displayName: String(p.displayName || user.displayName || 'Account'),
+        username: sanitizeUsername(
+          preferredUsername || (typeof p.username === 'string' ? p.username : user.email?.split('@')[0]),
+          uid
+        ),
+        email: String(p.email || user.email || ''),
+        phoneNumber: String(p.phoneNumber || user.phoneNumber || ''),
+        photoUrl: sanitizePhotoUrl(p.photoUrl) || sanitizePhotoUrl(user.photoURL),
+        avatarPreset: typeof p.avatarPreset === 'string' && p.avatarPreset ? p.avatarPreset : 'sky',
+        pinHash: typeof p.pinHash === 'string' ? p.pinHash : undefined,
+        pinSalt: typeof p.pinSalt === 'string' ? p.pinSalt : undefined,
+        lockEnabled: Boolean(p.lockEnabled),
+        biometricEnabled: Boolean(p.biometricEnabled),
+        biometricCredentialId:
+          typeof p.biometricCredentialId === 'string' ? p.biometricCredentialId : undefined,
+      };
+
+      const journalBook: JournalBookSettings | undefined =
+        p.journalBookTitle ||
+        p.journalBookAuthor ||
+        p.journalCoverTheme ||
+        p.journalViewMode ||
+        typeof p.journalLockEnabled === 'boolean'
+          ? {
+              title: typeof p.journalBookTitle === 'string' ? p.journalBookTitle : 'My Personal Journal',
+              author:
+                typeof p.journalBookAuthor === 'string'
+                  ? p.journalBookAuthor
+                  : migratedProfile.displayName,
+              coverTheme: (p.journalCoverTheme as JournalBookSettings['coverTheme']) || 'espresso',
+              viewMode: p.journalViewMode === '2d' ? '2d' : '3d',
+              lockEnabled: Boolean(p.journalLockEnabled),
+              pinHash: typeof p.journalPinHash === 'string' ? p.journalPinHash : undefined,
+              pinSalt: typeof p.journalPinSalt === 'string' ? p.journalPinSalt : undefined,
+            }
+          : undefined;
+
+      const migratedState: AppState = {
+        version: 2,
+        activeMonth: validMonthOrNow(p.activeMonth),
+        theme: normalizeThemeId(typeof p.theme === 'string' ? p.theme : undefined),
+        fx: empty.fx,
+        budgets: {
+          ntdMonthlyBudget: Number(p.ntdMonthlyBudget ?? empty.budgets.ntdMonthlyBudget),
+          phpMonthlyBudget: Number(p.phpMonthlyBudget ?? empty.budgets.phpMonthlyBudget),
+          monthlyRemittanceTargetNtd: Number(
+            p.monthlyRemittanceTargetNtd ?? empty.budgets.monthlyRemittanceTargetNtd
+          ),
+          openingPhpVaultBalance: Number(
+            p.openingPhpVaultBalance ?? empty.budgets.openingPhpVaultBalance ?? 0
+          ),
+          openingNtdBalance: Number(p.openingNtdBalance ?? empty.budgets.openingNtdBalance ?? 0),
+        },
+        transactions,
+        tasks,
+        goals,
+        targetRemittanceRate:
+          typeof p.targetRemittanceRate === 'number'
+            ? p.targetRemittanceRate
+            : DEFAULT_TARGET_REMITTANCE_RATE,
+        assistantName:
+          typeof p.assistantName === 'string' &&
+          p.assistantName.trim() &&
+          p.assistantName.trim() !== 'BudgetLedger AI'
+            ? p.assistantName
+            : 'Devey',
+        assistantAutoSpeak:
+          typeof p.assistantAutoSpeak === 'boolean' ? p.assistantAutoSpeak : true,
+        journalEntries,
+        journalBook,
+        personalTodos,
+        plannerItems,
+      };
+
+      await importWorkspaceToFirestore(uid, migratedState);
+      await updateUserProfileDetails(uid, {
+        displayName: migratedProfile.displayName,
+        username: migratedProfile.username,
+        phoneNumber: migratedProfile.phoneNumber,
+        photoUrl: migratedProfile.photoUrl,
+        avatarPreset: migratedProfile.avatarPreset,
+      });
+      if (migratedProfile.lockEnabled || migratedProfile.pinHash || migratedProfile.biometricEnabled) {
+        await updateUserSecuritySettings(uid, {
+          lockEnabled: migratedProfile.lockEnabled,
+          pinHash: migratedProfile.pinHash,
+          pinSalt: migratedProfile.pinSalt,
+          biometricEnabled: migratedProfile.biometricEnabled,
+          biometricCredentialId: migratedProfile.biometricCredentialId,
+        });
+      }
+
+      try {
+        window.localStorage.setItem(sentinelKey, '1');
+      } catch {
+        // Ignore
+      }
+      return { state: migratedState, profile: migratedProfile };
+    } catch {
+      // Non-fatal: e.g., Firestore quota reached or offline -> continue smoothly with Laptop Disk Server
+      return null;
+    } finally {
+      inflightPersonalMigrations.delete(uid);
+    }
+  })();
+
+  inflightPersonalMigrations.set(uid, task);
+  return task;
+}
+
 export async function ensureAndLoadUserWorkspace(
   user: User,
   preferredUsername?: string
 ): Promise<LoadedWorkspace> {
   const uid = user.uid;
-  const userPath = `users/${uid}`;
-  const userRef = doc(db, 'users', uid);
-
+  const loaded = await apiFetch<LoadedWorkspace>('/api/db/workspace');
   const empty = createEmptyAppState();
 
-  try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
-      const safeGooglePhoto = isSafeAvatarUrl(user.photoURL) ? user.photoURL : '';
-      const defaultUsername = buildDefaultUsername(user, preferredUsername);
-      const displayName = clampStr(
-        user.displayName ?? (preferredUsername || user.email?.split('@')[0] || user.phoneNumber || 'Account'),
-        120
-      );
-      const freshProfile = {
-        ownerId: uid,
-        email: clampStr(user.email ?? '', 254),
-        displayName,
-        username: defaultUsername,
-        phoneNumber: clampStr(user.phoneNumber ?? '', 20),
-        photoUrl: safeGooglePhoto,
-        avatarPreset: 'sky',
-        lockEnabled: false,
-        biometricEnabled: false,
-        theme: empty.theme,
-        activeMonth: empty.activeMonth,
-        targetRemittanceRate: DEFAULT_TARGET_REMITTANCE_RATE,
-        ntdMonthlyBudget: 0,
-        phpMonthlyBudget: 0,
-        monthlyRemittanceTargetNtd: 0,
-        openingPhpVaultBalance: 0,
-        openingNtdBalance: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      await setDoc(userRef, freshProfile);
-      return {
-        state: empty,
-        profile: {
-          displayName,
-          username: defaultUsername,
-          email: freshProfile.email,
-          phoneNumber: freshProfile.phoneNumber,
-          photoUrl: safeGooglePhoto,
-          avatarPreset: 'sky',
-          lockEnabled: false,
-          biometricEnabled: false,
-        },
-      };
-    }
+  const normalizedState: AppState = {
+    ...empty,
+    ...(loaded.state || {}),
+    version: 2,
+    activeMonth: validMonthOrNow(loaded.state?.activeMonth),
+    theme: normalizeThemeId(loaded.state?.theme),
+    budgets: {
+      ...empty.budgets,
+      ...(loaded.state?.budgets || {}),
+    },
+    transactions: Array.isArray(loaded.state?.transactions) ? loaded.state.transactions : [],
+    tasks: Array.isArray(loaded.state?.tasks) ? loaded.state.tasks : [],
+    goals: Array.isArray(loaded.state?.goals) ? loaded.state.goals : [],
+    journalEntries: Array.isArray(loaded.state?.journalEntries) ? loaded.state.journalEntries : [],
+    personalTodos: Array.isArray(loaded.state?.personalTodos) ? loaded.state.personalTodos : [],
+    plannerItems: Array.isArray(loaded.state?.plannerItems) ? loaded.state.plannerItems : [],
+  };
 
-    const profileData = snap.data();
+  let safeProfile: UserProfileData = {
+    displayName: loaded.profile?.displayName || user.displayName || 'Account',
+    username: sanitizeUsername(
+      preferredUsername || loaded.profile?.username || user.email?.split('@')[0],
+      uid
+    ),
+    email: loaded.profile?.email || user.email || '',
+    phoneNumber: loaded.profile?.phoneNumber || user.phoneNumber || '',
+    photoUrl: sanitizePhotoUrl(loaded.profile?.photoUrl) || sanitizePhotoUrl(user.photoURL),
+    avatarPreset: loaded.profile?.avatarPreset || 'sky',
+    pinHash: loaded.profile?.pinHash,
+    pinSalt: loaded.profile?.pinSalt,
+    lockEnabled: Boolean(loaded.profile?.lockEnabled),
+    biometricEnabled: Boolean(loaded.profile?.biometricEnabled),
+    biometricCredentialId: loaded.profile?.biometricCredentialId,
+  };
 
-    // Load scoped subcollections in parallel (bounded for quota efficiency)
-    const txPath = `users/${uid}/transactions`;
-    const taskPath = `users/${uid}/tasks`;
-    const goalPath = `users/${uid}/goals`;
-    const journalPath = `users/${uid}/journal`;
-    const todosPath = `users/${uid}/todos`;
-    const plannerPath = `users/${uid}/planner`;
-
-    const [txSnap, taskSnap, goalSnap, journalSnap, todosSnap, plannerSnap] = await Promise.all([
-      getDocs(query(collection(db, txPath), where('ownerId', '==', uid), limit(300))),
-      getDocs(query(collection(db, taskPath), where('ownerId', '==', uid), limit(200))),
-      getDocs(query(collection(db, goalPath), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, journalPath), where('ownerId', '==', uid), limit(200))).catch(() => null),
-      getDocs(query(collection(db, todosPath), where('ownerId', '==', uid), limit(200))).catch(() => null),
-      getDocs(query(collection(db, plannerPath), where('ownerId', '==', uid), limit(300))).catch(() => null),
-    ]);
-
-    const transactions: Transaction[] = txSnap.docs
-      .map((d) => {
-        const data = d.data();
-        const tx: Transaction = {
-          id: d.id,
-          title: String(data.title ?? ''),
-          amount: Number(data.amount ?? 0),
-          currency: data.currency === 'PHP' ? 'PHP' : 'NTD',
-          type:
-            data.type === 'income' || data.type === 'remittance'
-              ? data.type
-              : 'expense',
-          category: String(data.category ?? 'Other'),
-          date: validDateOrToday(typeof data.date === 'string' ? data.date : undefined),
-        };
-        if (typeof data.note === 'string') tx.note = data.note;
-        if (typeof data.convertedPhpAmount === 'number') tx.convertedPhpAmount = data.convertedPhpAmount;
-        if (typeof data.lockedRate === 'number') tx.lockedRate = data.lockedRate;
-        return tx;
-      })
-      .sort((a, b) => b.date.localeCompare(a.date));
-
-    const tasks: TaskItem[] = taskSnap.docs
-      .map((d) => {
-        const data = d.data();
-        const task: TaskItem = {
-          id: d.id,
-          title: String(data.title ?? ''),
-          dueDate: validDateOrToday(typeof data.dueDate === 'string' ? data.dueDate : undefined),
-          currency: data.currency === 'PHP' ? 'PHP' : 'NTD',
-          category: String(data.category ?? 'Other'),
-          priority:
-            data.priority === 'high' || data.priority === 'low'
-              ? data.priority
-              : 'medium',
-          completed: Boolean(data.completed),
-        };
-        if (typeof data.amount === 'number') task.amount = data.amount;
-        if (typeof data.recurring === 'boolean') task.recurring = data.recurring;
-        if (typeof data.note === 'string') task.note = data.note;
-        return task;
-      })
-      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-
-    const goals: SavingsGoal[] = await Promise.all(
-      goalSnap.docs.map(async (gDoc) => {
-        const data = gDoc.data();
-        const depPath = `users/${uid}/goals/${gDoc.id}/deposits`;
-        const depSnap = await getDocs(
-          query(collection(db, depPath), where('ownerId', '==', uid), limit(100))
-        );
-        const depositHistory: GoalDeposit[] = depSnap.docs
-          .map((dd) => {
-            const dData = dd.data();
-            const entry: GoalDeposit = {
-              id: dd.id,
-              date: validDateOrToday(typeof dData.date === 'string' ? dData.date : undefined),
-              amount: Number(dData.amount ?? 0),
-            };
-            if (typeof dData.note === 'string') entry.note = dData.note;
-            return entry;
-          })
-          .sort((a, b) => b.date.localeCompare(a.date));
-
-        const goal: SavingsGoal = {
-          id: gDoc.id,
-          title: String(data.title ?? ''),
-          region: data.region === 'TW' ? 'TW' : 'PH',
-          currency: data.currency === 'NTD' ? 'NTD' : 'PHP',
-          targetAmount: Number(data.targetAmount ?? 1),
-          currentAmount: Number(data.currentAmount ?? 0),
-          targetDate: validDateOrToday(typeof data.targetDate === 'string' ? data.targetDate : undefined),
-          depositHistory,
-        };
-        if (typeof data.institution === 'string') goal.institution = data.institution;
-        if (typeof data.note === 'string') goal.note = data.note;
-        return goal;
-      })
-    );
-
-    const loadedProfile: UserProfileData = {
-      displayName: String(profileData.displayName ?? user.displayName ?? 'Account'),
-      username:
-        typeof profileData.username === 'string' && profileData.username
-          ? profileData.username
-          : buildDefaultUsername(user),
-      email: String(profileData.email ?? user.email ?? ''),
-      phoneNumber: String(profileData.phoneNumber ?? user.phoneNumber ?? ''),
-      photoUrl: isSafeAvatarUrl(profileData.photoUrl)
-        ? profileData.photoUrl
-        : isSafeAvatarUrl(user.photoURL)
-          ? user.photoURL
-          : '',
-      avatarPreset: typeof profileData.avatarPreset === 'string' ? profileData.avatarPreset : 'sky',
-      pinHash: typeof profileData.pinHash === 'string' ? profileData.pinHash : undefined,
-      pinSalt: typeof profileData.pinSalt === 'string' ? profileData.pinSalt : undefined,
-      lockEnabled: Boolean(profileData.lockEnabled),
-      biometricEnabled: Boolean(profileData.biometricEnabled),
-      biometricCredentialId:
-        typeof profileData.biometricCredentialId === 'string'
-          ? profileData.biometricCredentialId
-          : undefined,
-    };
-
-    const journalEntries: JournalEntry[] = (journalSnap?.docs ?? [])
-      .map((d) => {
-        const data = d.data();
-        const mood: JournalMood = VALID_MOODS.includes(data.mood as JournalMood)
-          ? (data.mood as JournalMood)
-          : 'good';
-        const entry: JournalEntry = {
-          id: d.id,
-          date: validDateOrToday(typeof data.date === 'string' ? data.date : undefined),
-          title: String(data.title ?? ''),
-          content: String(data.content ?? ''),
-          mood,
-          updatedAt:
-            typeof data.updatedAt?.toDate === 'function'
-              ? data.updatedAt.toDate().toISOString()
-              : new Date().toISOString(),
-        };
-        if (typeof data.gratitude === 'string') entry.gratitude = data.gratitude;
-        return entry;
-      })
-      .sort((a, b) => b.date.localeCompare(a.date));
-
-    const personalTodos: PersonalTodo[] = (todosSnap?.docs ?? []).map((d) => {
-      const data = d.data();
-      const todo: PersonalTodo = {
-        id: d.id,
-        title: String(data.title ?? ''),
-        done: Boolean(data.done),
-        priority: data.priority === 'high' || data.priority === 'low' ? data.priority : 'medium',
-        createdAt:
-          typeof data.createdAt?.toDate === 'function'
-            ? data.createdAt.toDate().toISOString()
-            : new Date().toISOString(),
-      };
-      if (typeof data.dueDate === 'string') todo.dueDate = data.dueDate;
-      if (typeof data.category === 'string') todo.category = data.category;
-      return todo;
-    });
-
-    const plannerItems: PlannerItem[] = (plannerSnap?.docs ?? []).map((d) => {
-      const data = d.data();
-      const kind =
-        data.kind === 'habit' || data.kind === 'goal' || data.kind === 'note' ? data.kind : 'plan';
-      const item: PlannerItem = {
-        id: d.id,
-        date: validDateOrToday(typeof data.date === 'string' ? data.date : undefined),
-        title: String(data.title ?? ''),
-        done: Boolean(data.done),
-        kind,
-      };
-      if (typeof data.startTime === 'string') item.startTime = data.startTime;
-      if (typeof data.note === 'string') item.note = data.note;
-      return item;
-    });
-
-    return {
-      state: {
-        version: 2,
-        activeMonth: validMonthOrNow(
-          typeof profileData.activeMonth === 'string' ? profileData.activeMonth : undefined
-        ),
-        theme: normalizeThemeId(profileData.theme),
-        fx: empty.fx,
-        budgets: {
-          ntdMonthlyBudget: clampNum(profileData.ntdMonthlyBudget, 0, 100_000_000, 0),
-          phpMonthlyBudget: clampNum(profileData.phpMonthlyBudget, 0, 100_000_000, 0),
-          monthlyRemittanceTargetNtd: clampNum(profileData.monthlyRemittanceTargetNtd, 0, 100_000_000, 0),
-          openingPhpVaultBalance: clampNum(profileData.openingPhpVaultBalance, 0, 1_000_000_000, 0),
-          openingNtdBalance: clampNum(profileData.openingNtdBalance, 0, 1_000_000_000, 0),
-        },
-        transactions,
-        tasks,
-        goals,
-        targetRemittanceRate: clampNum(
-          profileData.targetRemittanceRate,
-          0.5,
-          10,
-          DEFAULT_TARGET_REMITTANCE_RATE
-        ),
-        assistantName:
-          typeof profileData.assistantName === 'string' &&
-          profileData.assistantName.trim() &&
-          profileData.assistantName.trim() !== 'BudgetLedger AI'
-            ? profileData.assistantName.trim().slice(0, 24)
-            : 'Devey',
-        assistantAutoSpeak:
-          typeof profileData.assistantAutoSpeak === 'boolean'
-            ? profileData.assistantAutoSpeak
-            : true,
-        journalEntries,
-        personalTodos,
-        plannerItems,
-      },
-      profile: loadedProfile,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
+  if (
+    preferredUsername ||
+    (!loaded.profile?.photoUrl && safeProfile.photoUrl) ||
+    (!loaded.profile?.email && safeProfile.email)
+  ) {
+    void updateUserProfileDetails(uid, {
+      displayName: safeProfile.displayName,
+      username: safeProfile.username,
+      phoneNumber: safeProfile.phoneNumber,
+      photoUrl: safeProfile.photoUrl,
+      avatarPreset: safeProfile.avatarPreset,
+    }).catch(() => undefined);
   }
+
+  if (hasWorkspaceRecords(normalizedState)) {
+    try {
+      window.localStorage.setItem(`bl_fb_personal_migrated_v1_${uid}`, '1');
+    } catch {
+      // Ignore
+    }
+    return { state: normalizedState, profile: safeProfile };
+  }
+
+  // First time opening on Laptop Disk Server with empty workspace: check once for existing Firestore data
+  const imported = await pullLegacyFirestoreWorkspaceOnce(user, preferredUsername);
+  if (imported) {
+    safeProfile = imported.profile;
+    return { state: imported.state, profile: safeProfile };
+  }
+
+  return { state: normalizedState, profile: safeProfile };
 }
 
 export async function updateUserPreferences(
-  uid: string,
+  _uid: string,
   patch: { theme?: ThemeId; activeMonth?: string }
 ) {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      ...patch,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await apiFetch('/api/db/workspace/preferences', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ...(patch.theme ? { theme: normalizeThemeId(patch.theme) } : {}),
+      ...(patch.activeMonth ? { activeMonth: validMonthOrNow(patch.activeMonth) } : {}),
+    }),
+  });
 }
 
 export async function updateUserProfileDetails(
-  uid: string,
-  patch: {
-    displayName: string;
-    username: string;
-    phoneNumber: string;
-    photoUrl: string;
-    avatarPreset: string;
-  }
+  _uid: string,
+  patch: Pick<UserProfileData, 'displayName' | 'username' | 'phoneNumber' | 'photoUrl' | 'avatarPreset'>
 ) {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      displayName: clampStr(patch.displayName || 'Account', 120),
-      username: clampStr(patch.username.toLowerCase().replace(/[^a-z0-9._-]/g, ''), 30),
-      phoneNumber: clampStr(patch.phoneNumber, 20),
-      photoUrl: isSafeAvatarUrl(patch.photoUrl) ? patch.photoUrl : '',
-      avatarPreset: clampStr(patch.avatarPreset || 'sky', 30),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await apiFetch('/api/db/workspace/profile', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      displayName: (patch.displayName || 'Account').trim().slice(0, 120),
+      username: sanitizeUsername(patch.username, _uid),
+      phoneNumber: (patch.phoneNumber || '').trim().slice(0, 20),
+      photoUrl: sanitizePhotoUrl(patch.photoUrl),
+      avatarPreset: patch.avatarPreset || 'sky',
+    }),
+  });
 }
 
 export async function updateUserSecuritySettings(
-  uid: string,
-  patch: {
-    lockEnabled: boolean;
-    pinHash?: string;
-    pinSalt?: string;
-    biometricEnabled: boolean;
-    biometricCredentialId?: string;
-  }
+  _uid: string,
+  patch: Pick<
+    UserProfileData,
+    'lockEnabled' | 'pinHash' | 'pinSalt' | 'biometricEnabled' | 'biometricCredentialId'
+  >
 ) {
-  const path = `users/${uid}`;
-  try {
-    const payload: Record<string, unknown> = {
+  await apiFetch('/api/db/workspace/security', {
+    method: 'PATCH',
+    body: JSON.stringify({
       lockEnabled: Boolean(patch.lockEnabled),
-      pinHash: patch.pinHash ? clampStr(patch.pinHash, 128) : '',
-      pinSalt: patch.pinSalt ? clampStr(patch.pinSalt, 64) : '',
+      pinHash: patch.pinHash,
+      pinSalt: patch.pinSalt,
       biometricEnabled: Boolean(patch.biometricEnabled),
-      biometricCredentialId: patch.biometricCredentialId ? clampStr(patch.biometricCredentialId, 512) : '',
-      updatedAt: serverTimestamp(),
-    };
-    await updateDoc(doc(db, 'users', uid), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      biometricCredentialId: patch.biometricCredentialId,
+    }),
+  });
 }
 
-export async function updateUserTargetRate(uid: string, targetRemittanceRate: number) {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      targetRemittanceRate: clampNum(targetRemittanceRate, 0.5, 10, DEFAULT_TARGET_REMITTANCE_RATE),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+export async function updateUserTargetRate(_uid: string, targetRemittanceRate: number) {
+  await apiFetch('/api/db/workspace/target-rate', {
+    method: 'PATCH',
+    body: JSON.stringify({ targetRemittanceRate }),
+  });
 }
 
-export async function updateUserBudgets(uid: string, budgets: BudgetLimits) {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      ntdMonthlyBudget: clampNum(budgets.ntdMonthlyBudget, 0, 100_000_000, 0),
-      phpMonthlyBudget: clampNum(budgets.phpMonthlyBudget, 0, 100_000_000, 0),
-      monthlyRemittanceTargetNtd: clampNum(budgets.monthlyRemittanceTargetNtd, 0, 100_000_000, 0),
-      openingPhpVaultBalance: clampNum(budgets.openingPhpVaultBalance, 0, 1_000_000_000, 0),
-      openingNtdBalance: clampNum(budgets.openingNtdBalance, 0, 1_000_000_000, 0),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+export async function updateUserBudgets(_uid: string, budgets: BudgetLimits) {
+  await apiFetch('/api/db/workspace/budgets', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ntdMonthlyBudget: Number(budgets.ntdMonthlyBudget || 0),
+      phpMonthlyBudget: Number(budgets.phpMonthlyBudget || 0),
+      monthlyRemittanceTargetNtd: Number(budgets.monthlyRemittanceTargetNtd || 0),
+      openingPhpVaultBalance: Number(budgets.openingPhpVaultBalance ?? 0),
+      openingNtdBalance: Number(budgets.openingNtdBalance ?? 0),
+    }),
+  });
 }
 
-export async function createTransactionDoc(uid: string, tx: Transaction) {
-  const id = sanitizeId(tx.id, 'tx');
-  const path = `users/${uid}/transactions/${id}`;
-  try {
-    await setDoc(doc(db, 'users', uid, 'transactions', id), buildTxPayload(uid, tx, true));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+export async function createTransactionDoc(_uid: string, tx: Transaction) {
+  await apiFetch(`/api/db/workspace/transactions/${encodeURIComponent(tx.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...tx,
+      date: validDateOrToday(tx.date),
+    }),
+  });
 }
 
 export async function updateTransactionDoc(uid: string, tx: Transaction) {
-  const id = sanitizeId(tx.id, 'tx');
-  const path = `users/${uid}/transactions/${id}`;
-  try {
-    const payload = buildTxPayload(uid, tx, false);
-    delete payload.ownerId;
-    await updateDoc(doc(db, 'users', uid, 'transactions', id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await createTransactionDoc(uid, tx);
 }
 
-export async function deleteTransactionDoc(uid: string, txId: string) {
-  const id = sanitizeId(txId, 'tx');
-  const path = `users/${uid}/transactions/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'transactions', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function deleteTransactionDoc(_uid: string, txId: string) {
+  await apiFetch(`/api/db/workspace/transactions/${encodeURIComponent(txId)}`, {
+    method: 'DELETE',
+  });
 }
 
-export async function createTaskDoc(uid: string, task: TaskItem) {
-  const id = sanitizeId(task.id, 'task');
-  const path = `users/${uid}/tasks/${id}`;
-  try {
-    await setDoc(doc(db, 'users', uid, 'tasks', id), buildTaskPayload(uid, task, true));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+export async function createTaskDoc(_uid: string, task: TaskItem) {
+  await apiFetch('/api/db/workspace/tasks', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...task,
+      dueDate: validDateOrToday(task.dueDate),
+    }),
+  });
 }
 
-export async function toggleTaskDoc(uid: string, taskId: string, completed: boolean) {
-  const id = sanitizeId(taskId, 'task');
-  const path = `users/${uid}/tasks/${id}`;
-  try {
-    await updateDoc(doc(db, 'users', uid, 'tasks', id), {
-      completed,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+export async function toggleTaskDoc(_uid: string, taskId: string, completed: boolean) {
+  await apiFetch(`/api/db/workspace/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ completed: Boolean(completed) }),
+  });
 }
 
-export async function deleteTaskDoc(uid: string, taskId: string) {
-  const id = sanitizeId(taskId, 'task');
-  const path = `users/${uid}/tasks/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'tasks', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function deleteTaskDoc(_uid: string, taskId: string) {
+  await apiFetch(`/api/db/workspace/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'DELETE',
+  });
 }
 
-export async function createGoalWithOptionalDeposit(uid: string, goal: SavingsGoal) {
-  const goalId = sanitizeId(goal.id, 'goal');
-  const path = `users/${uid}/goals/${goalId}`;
-  try {
-    const batch = writeBatch(db);
-    const goalRef = doc(db, 'users', uid, 'goals', goalId);
-    batch.set(goalRef, buildGoalPayload(uid, goal, true));
-
-    const firstDep = goal.depositHistory?.[0];
-    if (firstDep && firstDep.amount > 0) {
-      const depId = sanitizeId(firstDep.id, 'dep');
-      const depRef = doc(db, 'users', uid, 'goals', goalId, 'deposits', depId);
-      batch.set(depRef, buildDepositPayload(uid, firstDep));
-    }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+export async function createGoalWithOptionalDeposit(_uid: string, goal: SavingsGoal) {
+  await apiFetch('/api/db/workspace/goals', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...goal,
+      targetDate: validDateOrToday(goal.targetDate),
+    }),
+  });
 }
 
 export async function addGoalDepositAtomic(
-  uid: string,
+  _uid: string,
   goalId: string,
   nextCurrentAmount: number,
   deposit: GoalDeposit
 ) {
-  const gId = sanitizeId(goalId, 'goal');
-  const dId = sanitizeId(deposit.id, 'dep');
-  const path = `users/${uid}/goals/${gId}/deposits/${dId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', uid, 'goals', gId), {
-      currentAmount: clampNum(nextCurrentAmount, 0, 1_000_000_000, 0),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', uid, 'goals', gId, 'deposits', dId), buildDepositPayload(uid, deposit));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await apiFetch(`/api/db/workspace/goals/${encodeURIComponent(goalId)}/deposits`, {
+    method: 'POST',
+    body: JSON.stringify({
+      nextCurrentAmount,
+      deposit: {
+        ...deposit,
+        date: validDateOrToday(deposit.date),
+      },
+    }),
+  });
 }
 
 export async function deleteGoalDepositAtomic(
-  uid: string,
+  _uid: string,
   goalId: string,
   nextCurrentAmount: number,
   depositId: string
 ) {
-  const gId = sanitizeId(goalId, 'goal');
-  const dId = sanitizeId(depositId, 'dep');
-  const path = `users/${uid}/goals/${gId}/deposits/${dId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', uid, 'goals', gId), {
-      currentAmount: clampNum(nextCurrentAmount, 0, 1_000_000_000, 0),
-      updatedAt: serverTimestamp(),
-    });
-    batch.delete(doc(db, 'users', uid, 'goals', gId, 'deposits', dId));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await apiFetch(
+    `/api/db/workspace/goals/${encodeURIComponent(goalId)}/deposits/${encodeURIComponent(depositId)}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ nextCurrentAmount }),
+    }
+  );
 }
 
-export async function deleteGoalWithDeposits(uid: string, goalId: string, depositIds: string[]) {
-  const gId = sanitizeId(goalId, 'goal');
-  const path = `users/${uid}/goals/${gId}`;
-  try {
-    const batch = writeBatch(db);
-    for (const rawId of depositIds) {
-      batch.delete(doc(db, 'users', uid, 'goals', gId, 'deposits', sanitizeId(rawId, 'dep')));
-    }
-    batch.delete(doc(db, 'users', uid, 'goals', gId));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function deleteGoalWithDeposits(_uid: string, goalId: string, _depositIds: string[]) {
+  await apiFetch(`/api/db/workspace/goals/${encodeURIComponent(goalId)}`, {
+    method: 'DELETE',
+  });
 }
 
-export async function importWorkspaceToFirestore(uid: string, state: AppState) {
-  const path = `users/${uid}`;
-  try {
-    await updateUserBudgets(uid, state.budgets);
-    await updateUserPreferences(uid, {
-      theme: state.theme,
-      activeMonth: validMonthOrNow(state.activeMonth),
-    });
-    if (typeof state.targetRemittanceRate === 'number') {
-      await updateUserTargetRate(uid, state.targetRemittanceRate);
-    }
+export async function updateGoalVisualType(
+  _uid: string,
+  goalId: string,
+  visualType: GoalVisualType,
+  visualStyle?: GoalVisualStyle
+) {
+  await apiFetch(`/api/db/workspace/goals/${encodeURIComponent(goalId)}/visual`, {
+    method: 'PATCH',
+    body: JSON.stringify({ visualType, visualStyle }),
+  });
+}
 
-    const batch = writeBatch(db);
-    for (const tx of state.transactions.slice(0, 120)) {
-      const id = sanitizeId(tx.id, 'tx');
-      batch.set(doc(db, 'users', uid, 'transactions', id), buildTxPayload(uid, tx, true));
-    }
-    for (const task of state.tasks.slice(0, 100)) {
-      const id = sanitizeId(task.id, 'task');
-      batch.set(doc(db, 'users', uid, 'tasks', id), buildTaskPayload(uid, task, true));
-    }
-    for (const goal of state.goals.slice(0, 40)) {
-      const gId = sanitizeId(goal.id, 'goal');
-      batch.set(doc(db, 'users', uid, 'goals', gId), buildGoalPayload(uid, goal, true));
-      for (const dep of (goal.depositHistory ?? []).slice(0, 25)) {
-        const dId = sanitizeId(dep.id, 'dep');
-        batch.set(doc(db, 'users', uid, 'goals', gId, 'deposits', dId), buildDepositPayload(uid, dep));
-      }
-    }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+export async function importWorkspaceToFirestore(_uid: string, state: AppState) {
+  await apiFetch('/api/db/workspace/import', {
+    method: 'POST',
+    body: JSON.stringify(state),
+  });
 }
 
 export async function updateUserAssistantSettings(
-  uid: string,
+  _uid: string,
   patch: { assistantName: string; assistantAutoSpeak: boolean }
 ) {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      assistantName: clampStr(patch.assistantName || 'Devey', 24) || 'Devey',
+  await apiFetch('/api/db/workspace/assistant', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      assistantName: (patch.assistantName || 'Devey').trim().slice(0, 24),
       assistantAutoSpeak: Boolean(patch.assistantAutoSpeak),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+    }),
+  });
 }
 
-export async function saveJournalEntryDoc(uid: string, entry: JournalEntry, isNew: boolean) {
-  const id = sanitizeId(entry.id, 'jrn');
-  const path = `users/${uid}/journal/${id}`;
+export async function updateUserJournalBookSettings(
+  _uid: string,
+  settings: JournalBookSettings
+) {
+  await apiFetch('/api/db/workspace/journal-book', {
+    method: 'PATCH',
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function saveJournalEntryDoc(_uid: string, entry: JournalEntry, _isNew: boolean) {
+  await apiFetch(`/api/db/workspace/journal/${encodeURIComponent(entry.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...entry,
+      date: validDateOrToday(entry.date),
+    }),
+  });
+}
+
+export async function deleteJournalEntryDoc(_uid: string, entryId: string) {
+  await apiFetch(`/api/db/workspace/journal/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createPersonalTodoDoc(_uid: string, todo: PersonalTodo) {
+  await apiFetch('/api/db/workspace/todos', {
+    method: 'POST',
+    body: JSON.stringify(todo),
+  });
+}
+
+export async function togglePersonalTodoDoc(_uid: string, todoId: string, done: boolean) {
+  await apiFetch(`/api/db/workspace/todos/${encodeURIComponent(todoId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ done: Boolean(done) }),
+  });
+}
+
+export async function deletePersonalTodoDoc(_uid: string, todoId: string) {
+  await apiFetch(`/api/db/workspace/todos/${encodeURIComponent(todoId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createPlannerItemDoc(_uid: string, item: PlannerItem) {
+  await apiFetch('/api/db/workspace/planner', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...item,
+      date: validDateOrToday(item.date),
+    }),
+  });
+}
+
+export async function togglePlannerItemDoc(_uid: string, planId: string, done: boolean) {
+  await apiFetch(`/api/db/workspace/planner/${encodeURIComponent(planId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ done: Boolean(done) }),
+  });
+}
+
+export async function deletePlannerItemDoc(_uid: string, planId: string) {
+  await apiFetch(`/api/db/workspace/planner/${encodeURIComponent(planId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function loadLegalAgreementDoc(
+  uid: string,
+  versionId: string
+): Promise<LegalAcceptanceRecord | null> {
+  const res = await apiFetch<{ record?: LegalAcceptanceRecord | null }>(
+    `/api/db/legal/${encodeURIComponent(versionId)}`
+  );
+  if (res.record) return res.record;
+
+  // One-time best-effort pull of existing Firestore legal acceptance onto Laptop Disk
+  const sentinelKey = `bl_fb_legal_migrated_v1_${uid}_${versionId}`;
   try {
-    if (isNew) {
-      await setDoc(doc(db, 'users', uid, 'journal', id), buildJournalPayload(uid, entry, true));
-    } else {
-      const payload = buildJournalPayload(uid, entry, false);
-      delete payload.ownerId;
-      await updateDoc(doc(db, 'users', uid, 'journal', id), payload);
+    if (typeof window !== 'undefined' && window.localStorage.getItem(sentinelKey) === '1') {
+      return null;
     }
-  } catch (error) {
-    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'legalAgreements', versionId));
+    try {
+      window.localStorage.setItem(sentinelKey, '1');
+    } catch {
+      // Ignore
+    }
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    const legacyRecord: LegalAcceptanceRecord = {
+      ownerId: String(raw.ownerId || uid),
+      version: String(raw.version || versionId),
+      agreementHash: String(raw.agreementHash || ''),
+      termsAccepted: true,
+      privacyAccepted: true,
+      financialAndAntiBotAccepted: true,
+      humanVerified: true,
+      humanVerificationHash: String(raw.humanVerificationHash || ''),
+      humanChallengeKind: raw.humanChallengeKind === 'math' ? 'math' : 'code',
+      userAgentSummary: String(raw.userAgentSummary || ''),
+      locale: String(raw.locale || 'en-US'),
+      locked: true,
+      acceptedAtIso: timestampToIso(raw.acceptedAt),
+      source: 'laptop-server',
+    };
+    return await createImmutableLegalAgreementDoc(uid, legacyRecord);
+  } catch {
+    return null;
   }
 }
 
-export async function deleteJournalEntryDoc(uid: string, entryId: string) {
-  const id = sanitizeId(entryId, 'jrn');
-  const path = `users/${uid}/journal/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'journal', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function createPersonalTodoDoc(uid: string, todo: PersonalTodo) {
-  const id = sanitizeId(todo.id, 'todo');
-  const path = `users/${uid}/todos/${id}`;
-  try {
-    await setDoc(doc(db, 'users', uid, 'todos', id), buildTodoPayload(uid, todo, true));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function togglePersonalTodoDoc(uid: string, todoId: string, done: boolean) {
-  const id = sanitizeId(todoId, 'todo');
-  const path = `users/${uid}/todos/${id}`;
-  try {
-    await updateDoc(doc(db, 'users', uid, 'todos', id), {
-      done,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function deletePersonalTodoDoc(uid: string, todoId: string) {
-  const id = sanitizeId(todoId, 'todo');
-  const path = `users/${uid}/todos/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'todos', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function createPlannerItemDoc(uid: string, item: PlannerItem) {
-  const id = sanitizeId(item.id, 'plan');
-  const path = `users/${uid}/planner/${id}`;
-  try {
-    await setDoc(doc(db, 'users', uid, 'planner', id), buildPlannerPayload(uid, item, true));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function togglePlannerItemDoc(uid: string, planId: string, done: boolean) {
-  const id = sanitizeId(planId, 'plan');
-  const path = `users/${uid}/planner/${id}`;
-  try {
-    await updateDoc(doc(db, 'users', uid, 'planner', id), {
-      done,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function deletePlannerItemDoc(uid: string, planId: string) {
-  const id = sanitizeId(planId, 'plan');
-  const path = `users/${uid}/planner/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'planner', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function createImmutableLegalAgreementDoc(
+  _uid: string,
+  record: LegalAcceptanceRecord
+): Promise<LegalAcceptanceRecord> {
+  const res = await apiFetch<{ record: LegalAcceptanceRecord }>(
+    `/api/db/legal/${encodeURIComponent(record.version)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(record),
+    }
+  );
+  return res.record;
 }

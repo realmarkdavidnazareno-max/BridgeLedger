@@ -1,22 +1,5 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getCountFromServer,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { auth } from './firebase';
+import { apiFetch, getFirebaseBearerToken, subscribeDbTopic, type Unsubscribe } from './laptopClient';
 import { notifyCircleMessagePush } from './pushNotifications';
 import type {
   ChatThemeId,
@@ -37,9 +20,6 @@ import type {
   UserProfileData,
 } from '../types';
 import {
-  buildChatThreadSyncOnDelete,
-  buildChatThreadSyncOnEdit,
-  buildConversationId,
   clampDisplayName,
   compressImageToDataUrl,
   DAYLIFE_TTL_MS,
@@ -51,7 +31,6 @@ import {
   isSafeSocialPhotoUrl,
   MAX_MENTIONS_PER_ITEM,
   normalizeGroupForumMembers,
-  orderConversationParticipants,
   probeVideoResolution,
   sanitizeBoardStyle,
   sanitizeChatTheme,
@@ -111,14 +90,6 @@ function normalizeUploadMime(file: File): string {
   return '';
 }
 
-function toMs(raw: unknown): number {
-  if (raw && typeof raw === 'object' && 'toMillis' in raw && typeof raw.toMillis === 'function') {
-    return (raw as { toMillis: () => number }).toMillis();
-  }
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  return Date.now();
-}
-
 function safePublicPhoto(raw: string | undefined): string {
   if (!raw) return '';
   const trimmed = raw.trim();
@@ -131,265 +102,24 @@ function safeCoverPhoto(raw: string | undefined): string {
   return isSafeCoverPhotoUrl(trimmed) ? trimmed : '';
 }
 
-function mapSocialProfile(id: string, data: Record<string, unknown>): SocialProfile {
-  return {
-    uid: id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : id,
-    displayName: typeof data.displayName === 'string' ? data.displayName : 'Member',
-    username: typeof data.username === 'string' ? data.username : '',
-    bio: typeof data.bio === 'string' ? data.bio : '',
-    photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : '',
-    coverPhotoUrl: typeof data.coverPhotoUrl === 'string' ? data.coverPhotoUrl : '',
-    boardStyle: sanitizeBoardStyle(typeof data.boardStyle === 'string' ? data.boardStyle : undefined),
-    avatarPreset: typeof data.avatarPreset === 'string' ? data.avatarPreset : 'sky',
-    locationTag: sanitizeLocationTag(typeof data.locationTag === 'string' ? data.locationTag : ''),
-    createdAtMs: toMs(data.createdAt),
-    updatedAtMs: toMs(data.updatedAt),
-  };
-}
-
-function normalizeMentionedUidsField(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const clean = raw
-    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && item.length <= 128)
-    .slice(0, MAX_MENTIONS_PER_ITEM);
-  return clean.length > 0 ? clean : undefined;
-}
-
-function normalizeMediaUrlsField(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const clean = raw
-    .filter((item): item is string => typeof item === 'string' && isSafeMediaUrl(item.trim(), 'image'))
-    .map((item) => item.trim())
-    .slice(0, MAX_COLLAGE_PHOTOS);
-  return clean.length > 1 ? clean : undefined;
-}
-
-function mapSocialPost(id: string, data: Record<string, unknown>): SocialPost {
-  const mediaType: SocialMediaType =
-    data.mediaType === 'image' || data.mediaType === 'video' ? data.mediaType : 'none';
-  const mediaUrls = mediaType === 'image' ? normalizeMediaUrlsField(data.mediaUrls) : undefined;
-  return {
-    id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
-    authorName: typeof data.authorName === 'string' ? data.authorName : 'Member',
-    authorUsername: typeof data.authorUsername === 'string' ? data.authorUsername : '',
-    authorPhotoUrl: typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : '',
-    authorPreset: typeof data.authorPreset === 'string' ? data.authorPreset : 'sky',
-    caption: typeof data.caption === 'string' ? data.caption : '',
-    mediaType,
-    mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : '',
-    mediaUrls,
-    collageLayout: mediaUrls ? sanitizeCollageLayout(data.collageLayout) : undefined,
-    audioUrl: typeof data.audioUrl === 'string' && data.audioUrl ? data.audioUrl : undefined,
-    audioTitle: typeof data.audioTitle === 'string' && data.audioTitle ? data.audioTitle : undefined,
-    dispatchTag: sanitizeDispatchTag(data.dispatchTag),
-    postKind: sanitizePostKind(data.postKind),
-    expiresAtMs:
-      typeof data.expiresAtMs === 'number' && Number.isFinite(data.expiresAtMs)
-        ? data.expiresAtMs
-        : undefined,
-    mentionedUids: normalizeMentionedUidsField(data.mentionedUids),
-    wallOwnerId: typeof data.wallOwnerId === 'string' ? data.wallOwnerId : undefined,
-    wallOwnerName: typeof data.wallOwnerName === 'string' ? data.wallOwnerName : undefined,
-    spreadFromId: typeof data.spreadFromId === 'string' ? data.spreadFromId : undefined,
-    spreadFromAuthorName:
-      typeof data.spreadFromAuthorName === 'string' ? data.spreadFromAuthorName : undefined,
-    spreadFromAuthorUsername:
-      typeof data.spreadFromAuthorUsername === 'string' ? data.spreadFromAuthorUsername : undefined,
-    createdAtMs: toMs(data.createdAt),
-    updatedAtMs: toMs(data.updatedAt),
-  };
-}
-
-function mapPostComment(id: string, data: Record<string, unknown>): PostComment {
-  return {
-    id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
-    authorName: typeof data.authorName === 'string' ? data.authorName : 'Member',
-    authorUsername: typeof data.authorUsername === 'string' ? data.authorUsername : '',
-    authorPhotoUrl: typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : '',
-    authorPreset: typeof data.authorPreset === 'string' ? data.authorPreset : 'sky',
-    text: typeof data.text === 'string' ? data.text : '',
-    mentionedUids: normalizeMentionedUidsField(data.mentionedUids),
-    replyToName:
-      typeof data.replyToName === 'string' && data.replyToName.trim()
-        ? data.replyToName.trim()
-        : undefined,
-    createdAtMs: toMs(data.createdAt),
-  };
-}
-
-function mapConversation(id: string, data: Record<string, unknown>): SocialConversation {
-  const pinnedMediaRaw = data.pinnedMessageMediaType;
-  const pinnedMessageMediaType: SocialMediaType =
-    pinnedMediaRaw === 'image' ||
-    pinnedMediaRaw === 'video' ||
-    pinnedMediaRaw === 'file' ||
-    pinnedMediaRaw === 'sticker'
-      ? pinnedMediaRaw
-      : 'none';
-  return {
-    id,
-    participantA: typeof data.participantA === 'string' ? data.participantA : '',
-    participantB: typeof data.participantB === 'string' ? data.participantB : '',
-    participantAName: typeof data.participantAName === 'string' ? data.participantAName : 'Member',
-    participantBName: typeof data.participantBName === 'string' ? data.participantBName : 'Member',
-    participantAPhoto: typeof data.participantAPhoto === 'string' ? data.participantAPhoto : '',
-    participantBPhoto: typeof data.participantBPhoto === 'string' ? data.participantBPhoto : '',
-    participantAPreset: typeof data.participantAPreset === 'string' ? data.participantAPreset : 'sky',
-    participantBPreset: typeof data.participantBPreset === 'string' ? data.participantBPreset : 'sky',
-    nicknameA: typeof data.nicknameA === 'string' ? data.nicknameA : undefined,
-    nicknameB: typeof data.nicknameB === 'string' ? data.nicknameB : undefined,
-    chatTheme: sanitizeChatTheme(data.chatTheme),
-    pinnedMessageId: typeof data.pinnedMessageId === 'string' && data.pinnedMessageId ? data.pinnedMessageId : undefined,
-    pinnedMessageText: typeof data.pinnedMessageText === 'string' ? data.pinnedMessageText : undefined,
-    pinnedMessageMediaType,
-    pinnedMessageSenderId: typeof data.pinnedMessageSenderId === 'string' ? data.pinnedMessageSenderId : undefined,
-    ghostedByA: data.ghostedByA === true,
-    ghostedByB: data.ghostedByB === true,
-    lastMessage: typeof data.lastMessage === 'string' ? data.lastMessage : '',
-    lastSenderId: typeof data.lastSenderId === 'string' ? data.lastSenderId : '',
-    createdAtMs: toMs(data.createdAt),
-    updatedAtMs: toMs(data.updatedAt),
-  };
-}
-
-function mapMessage(id: string, data: Record<string, unknown>): SocialMessage {
-  const mediaType: SocialMediaType =
-    data.mediaType === 'image' ||
-    data.mediaType === 'video' ||
-    data.mediaType === 'file' ||
-    data.mediaType === 'sticker'
-      ? data.mediaType
-      : 'none';
-  return {
-    id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
-    text: typeof data.text === 'string' ? data.text : '',
-    mediaType,
-    mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : '',
-    fileName: typeof data.fileName === 'string' && data.fileName ? data.fileName : undefined,
-    fileSize: typeof data.fileSize === 'number' && Number.isFinite(data.fileSize) ? data.fileSize : undefined,
-    isEdited: data.isEdited === true,
-    editedAtMs:
-      typeof data.editedAtMs === 'number' && Number.isFinite(data.editedAtMs)
-        ? data.editedAtMs
-        : undefined,
-    createdAtMs: toMs(data.createdAt),
-  };
-}
-
-function mapGroupForum(id: string, data: Record<string, unknown>): GroupForum {
-  const pinnedMediaRaw = data.pinnedMessageMediaType;
-  const pinnedMessageMediaType: SocialMediaType =
-    pinnedMediaRaw === 'image' ||
-    pinnedMediaRaw === 'video' ||
-    pinnedMediaRaw === 'file' ||
-    pinnedMediaRaw === 'sticker'
-      ? pinnedMediaRaw
-      : 'none';
-  const rawMembers = Array.isArray(data.memberIds) ? data.memberIds : [];
-  const memberIds = rawMembers.filter((m): m is string => typeof m === 'string' && m.length > 0);
-  return {
-    id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
-    name: typeof data.name === 'string' ? data.name : 'Group Forum',
-    topic: typeof data.topic === 'string' ? data.topic : undefined,
-    memberIds,
-    chatTheme: sanitizeChatTheme(data.chatTheme),
-    pinnedMessageId:
-      typeof data.pinnedMessageId === 'string' && data.pinnedMessageId
-        ? data.pinnedMessageId
-        : undefined,
-    pinnedMessageText: typeof data.pinnedMessageText === 'string' ? data.pinnedMessageText : undefined,
-    pinnedMessageMediaType,
-    pinnedMessageSenderId:
-      typeof data.pinnedMessageSenderId === 'string' ? data.pinnedMessageSenderId : undefined,
-    lastMessage: typeof data.lastMessage === 'string' ? data.lastMessage : '',
-    lastSenderId: typeof data.lastSenderId === 'string' ? data.lastSenderId : '',
-    lastSenderName: typeof data.lastSenderName === 'string' ? data.lastSenderName : undefined,
-    createdAtMs: toMs(data.createdAt),
-    updatedAtMs: toMs(data.updatedAt),
-  };
-}
-
-function mapGroupForumMessage(id: string, data: Record<string, unknown>): GroupForumMessage {
-  const mediaType: SocialMediaType =
-    data.mediaType === 'image' ||
-    data.mediaType === 'video' ||
-    data.mediaType === 'file' ||
-    data.mediaType === 'sticker'
-      ? data.mediaType
-      : 'none';
-  return {
-    id,
-    ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
-    senderName: typeof data.senderName === 'string' ? data.senderName : 'Member',
-    senderPhotoUrl: typeof data.senderPhotoUrl === 'string' ? data.senderPhotoUrl : '',
-    senderPreset: typeof data.senderPreset === 'string' ? data.senderPreset : 'sky',
-    text: typeof data.text === 'string' ? data.text : '',
-    mediaType,
-    mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : '',
-    fileName: typeof data.fileName === 'string' && data.fileName ? data.fileName : undefined,
-    fileSize: typeof data.fileSize === 'number' && Number.isFinite(data.fileSize) ? data.fileSize : undefined,
-    isEdited: data.isEdited === true,
-    editedAtMs:
-      typeof data.editedAtMs === 'number' && Number.isFinite(data.editedAtMs)
-        ? data.editedAtMs
-        : undefined,
-    createdAtMs: toMs(data.createdAt),
-  };
-}
+// =========================================================================
+// SOCIAL PROFILES & FOLLOW GRAPH
+// =========================================================================
 
 export async function ensureMySocialProfile(
-  uid: string,
+  _uid: string,
   profile: UserProfileData,
   fallbackDisplayName?: string
 ): Promise<SocialProfile> {
-  const path = `socialProfiles/${uid}`;
-  const ref = doc(db, 'socialProfiles', uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      return mapSocialProfile(snap.id, snap.data() as Record<string, unknown>);
-    }
-    const displayName = clampDisplayName(profile.displayName || fallbackDisplayName || 'Member');
-    const handleSeed = profile.username || displayName || `user_${uid.slice(0, 6)}`;
-    const username = formatSocialHandle(handleSeed) || `user${uid.slice(0, 6).toLowerCase()}`;
-    const photoUrl = safePublicPhoto(profile.photoUrl);
-    const payload = {
-      ownerId: uid,
-      displayName,
-      username,
-      bio: '',
-      photoUrl,
-      avatarPreset: (profile.avatarPreset || 'sky').slice(0, 30),
-      locationTag: '' as SocialLocationTag,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, payload);
-    const now = Date.now();
-    return {
-      uid,
-      ownerId: uid,
-      displayName,
-      username,
-      bio: '',
-      photoUrl,
-      avatarPreset: payload.avatarPreset,
-      locationTag: '',
-      createdAtMs: now,
-      updatedAtMs: now,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  const data = await apiFetch<{ profile: SocialProfile }>('/api/db/social/profile/ensure', {
+    method: 'POST',
+    body: JSON.stringify({ profile, fallbackName: fallbackDisplayName }),
+  });
+  return data.profile;
 }
 
 export async function updateMySocialProfile(
-  uid: string,
+  _uid: string,
   patch: {
     displayName?: string;
     username?: string;
@@ -401,40 +131,20 @@ export async function updateMySocialProfile(
     avatarPreset?: string;
   }
 ): Promise<void> {
-  const path = `socialProfiles/${uid}`;
-  const ref = doc(db, 'socialProfiles', uid);
-  try {
-    const update: Record<string, unknown> = {
-      updatedAt: serverTimestamp(),
-    };
-    if (patch.displayName !== undefined) {
-      update.displayName = clampDisplayName(patch.displayName);
-    }
-    if (patch.username !== undefined) {
-      update.username = formatSocialHandle(patch.username);
-    }
-    if (patch.bio !== undefined) {
-      update.bio = patch.bio.trim().slice(0, SOCIAL_LIMITS.bioMax);
-    }
-    if (patch.locationTag !== undefined) {
-      update.locationTag = sanitizeLocationTag(patch.locationTag);
-    }
-    if (patch.photoUrl !== undefined) {
-      update.photoUrl = safePublicPhoto(patch.photoUrl);
-    }
-    if (patch.coverPhotoUrl !== undefined) {
-      update.coverPhotoUrl = safeCoverPhoto(patch.coverPhotoUrl);
-    }
-    if (patch.boardStyle !== undefined) {
-      update.boardStyle = sanitizeBoardStyle(patch.boardStyle);
-    }
-    if (patch.avatarPreset !== undefined) {
-      update.avatarPreset = patch.avatarPreset.slice(0, 30);
-    }
-    await updateDoc(ref, update);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  const update: Record<string, unknown> = {};
+  if (patch.displayName !== undefined) update.displayName = clampDisplayName(patch.displayName);
+  if (patch.username !== undefined) update.username = formatSocialHandle(patch.username);
+  if (patch.bio !== undefined) update.bio = patch.bio.trim().slice(0, SOCIAL_LIMITS.bioMax);
+  if (patch.locationTag !== undefined) update.locationTag = sanitizeLocationTag(patch.locationTag);
+  if (patch.photoUrl !== undefined) update.photoUrl = safePublicPhoto(patch.photoUrl);
+  if (patch.coverPhotoUrl !== undefined) update.coverPhotoUrl = safeCoverPhoto(patch.coverPhotoUrl);
+  if (patch.boardStyle !== undefined) update.boardStyle = sanitizeBoardStyle(patch.boardStyle);
+  if (patch.avatarPreset !== undefined) update.avatarPreset = patch.avatarPreset.slice(0, 30);
+
+  await apiFetch('/api/db/social/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(update),
+  });
 }
 
 export async function uploadProfilePhotoFile(
@@ -456,12 +166,17 @@ export async function uploadProfilePhotoFile(
 
   if (file.size <= 15 * 1024 * 1024) {
     try {
-      const compressed = await compressImageToDataUrl(file, maxDim, kind === 'avatar' ? 0.78 : 0.76, maxChars);
+      const compressed = await compressImageToDataUrl(
+        file,
+        maxDim,
+        kind === 'avatar' ? 0.78 : 0.76,
+        maxChars
+      );
       if (validator(compressed)) {
         return compressed;
       }
     } catch {
-      // Fall through to authenticated server upload
+      // Fall through to laptop server upload
     }
   }
 
@@ -473,28 +188,24 @@ export async function uploadProfilePhotoFile(
 }
 
 export async function listSocialProfiles(maxCount = 60): Promise<SocialProfile[]> {
-  const path = 'socialProfiles';
-  try {
-    const q = query(collection(db, 'socialProfiles'), limit(maxCount));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => mapSocialProfile(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
+  const data = await apiFetch<{ profiles: SocialProfile[] }>(
+    `/api/db/social/profiles?limit=${encodeURIComponent(String(maxCount))}`
+  );
+  return (data.profiles || []).sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
 export async function fetchProfilesByIds(uids: ReadonlyArray<string>): Promise<SocialProfile[]> {
   const unique = Array.from(new Set(uids.map((id) => id.trim()).filter(Boolean))).slice(0, 40);
   if (unique.length === 0) return [];
   const results = await Promise.allSettled(
-    unique.map((uid) => getDoc(doc(db, 'socialProfiles', uid)))
+    unique.map((uid) =>
+      apiFetch<{ profile: SocialProfile | null }>(`/api/db/social/profiles/${encodeURIComponent(uid)}`)
+    )
   );
   const profiles: SocialProfile[] = [];
   for (const res of results) {
-    if (res.status === 'fulfilled' && res.value.exists()) {
-      profiles.push(mapSocialProfile(res.value.id, res.value.data() as Record<string, unknown>));
+    if (res.status === 'fulfilled' && res.value.profile) {
+      profiles.push(res.value.profile);
     }
   }
   return profiles;
@@ -509,13 +220,12 @@ export async function fetchProfileSocialCounts(
 
   await Promise.allSettled(
     unique.map(async (uid) => {
-      const [followersSnap, followingSnap] = await Promise.all([
-        getCountFromServer(collection(db, 'socialProfiles', uid, 'followers')),
-        getCountFromServer(collection(db, 'socialProfiles', uid, 'following')),
-      ]);
+      const res = await apiFetch<{ followersCount: number; followingCount: number }>(
+        `/api/db/social/follows/${encodeURIComponent(uid)}/counts`
+      );
       counts[uid] = {
-        followersCount: followersSnap.data().count || 0,
-        followingCount: followingSnap.data().count || 0,
+        followersCount: res.followersCount || 0,
+        followingCount: res.followingCount || 0,
       };
     })
   );
@@ -527,15 +237,14 @@ export async function fetchUserFollowGraph(
 ): Promise<{ followingIds: Set<string>; followerIds: Set<string> }> {
   if (!uid) return { followingIds: new Set(), followerIds: new Set() };
   try {
-    const [followingSnap, followersSnap] = await Promise.all([
-      getDocs(query(collection(db, 'socialProfiles', uid, 'following'), limit(150))),
-      getDocs(query(collection(db, 'socialProfiles', uid, 'followers'), limit(150))),
-    ]);
-    const followingIds = new Set<string>();
-    const followerIds = new Set<string>();
-    followingSnap.forEach((d) => followingIds.add(d.id));
-    followersSnap.forEach((d) => followerIds.add(d.id));
-    return { followingIds, followerIds };
+    const data = await apiFetch<{
+      following: Array<{ uid: string }>;
+      followers: Array<{ uid: string }>;
+    }>(`/api/db/social/follows?uid=${encodeURIComponent(uid)}`);
+    return {
+      followingIds: new Set((data.following || []).map((e) => e.uid)),
+      followerIds: new Set((data.followers || []).map((e) => e.uid)),
+    };
   } catch {
     return { followingIds: new Set(), followerIds: new Set() };
   }
@@ -545,110 +254,89 @@ export function subscribeFollowEdges(
   uid: string,
   onChange: (edges: { following: Set<string>; followers: Set<string> }) => void
 ): Unsubscribe {
-  const following = new Set<string>();
-  const followers = new Set<string>();
-  const emit = () => {
-    onChange({
-      following: new Set(following),
-      followers: new Set(followers),
-    });
+  if (!uid) {
+    onChange({ following: new Set(), followers: new Set() });
+    return () => {};
+  }
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{
+        following: Array<{ uid: string }>;
+        followers: Array<{ uid: string }>;
+      }>(`/api/db/social/follows?uid=${encodeURIComponent(uid)}`);
+      if (cancelled) return;
+      onChange({
+        following: new Set((data.following || []).map((e) => e.uid)),
+        followers: new Set((data.followers || []).map((e) => e.uid)),
+      });
+    } catch {
+      // Ignore transient errors
+    }
   };
-
-  const unsubFollowing = onSnapshot(
-    query(collection(db, 'socialProfiles', uid, 'following'), limit(150)),
-    (snap) => {
-      following.clear();
-      snap.forEach((d) => following.add(d.id));
-      emit();
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `socialProfiles/${uid}/following`);
-    }
-  );
-
-  const unsubFollowers = onSnapshot(
-    query(collection(db, 'socialProfiles', uid, 'followers'), limit(150)),
-    (snap) => {
-      followers.clear();
-      snap.forEach((d) => followers.add(d.id));
-      emit();
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `socialProfiles/${uid}/followers`);
-    }
-  );
-
+  void load();
+  const unsub = subscribeDbTopic(['social:follows'], () => void load(), {
+    onReconnect: () => void load(),
+  });
   return () => {
-    unsubFollowing();
-    unsubFollowers();
+    cancelled = true;
+    unsub();
   };
 }
 
 export async function followUser(myUid: string, targetUid: string): Promise<void> {
   if (!myUid || !targetUid || myUid === targetUid) return;
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'socialProfiles', myUid, 'following', targetUid), {
-    ownerId: myUid,
-    targetUserId: targetUid,
-    createdAt: serverTimestamp(),
+  await apiFetch(`/api/db/social/follows/${encodeURIComponent(targetUid)}`, {
+    method: 'POST',
   });
-  batch.set(doc(db, 'socialProfiles', targetUid, 'followers', myUid), {
-    ownerId: myUid,
-    targetUserId: targetUid,
-    createdAt: serverTimestamp(),
-  });
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `socialProfiles/${myUid}/following/${targetUid}`);
-  }
 }
 
 export async function unfollowUser(myUid: string, targetUid: string): Promise<void> {
   if (!myUid || !targetUid || myUid === targetUid) return;
-  const batch = writeBatch(db);
-  batch.delete(doc(db, 'socialProfiles', myUid, 'following', targetUid));
-  batch.delete(doc(db, 'socialProfiles', targetUid, 'followers', myUid));
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `socialProfiles/${myUid}/following/${targetUid}`);
-  }
+  await apiFetch(`/api/db/social/follows/${encodeURIComponent(targetUid)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function declineFriendRequest(myUid: string, requesterUid: string): Promise<void> {
   if (!myUid || !requesterUid || myUid === requesterUid) return;
-  const batch = writeBatch(db);
-  batch.delete(doc(db, 'socialProfiles', myUid, 'followers', requesterUid));
-  batch.delete(doc(db, 'socialProfiles', requesterUid, 'following', myUid));
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `socialProfiles/${myUid}/followers/${requesterUid}`);
-  }
+  await apiFetch(`/api/db/social/followers/${encodeURIComponent(requesterUid)}`, {
+    method: 'DELETE',
+  });
 }
+
+// =========================================================================
+// POSTS, DAYLIFE & REELS
+// =========================================================================
 
 export function subscribeSocialPosts(onPosts: (posts: SocialPost[]) => void): Unsubscribe {
-  const q = query(
-    collection(db, 'socialPosts'),
-    orderBy('createdAt', 'desc'),
-    limit(60)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onPosts(snap.docs.map((d) => mapSocialPost(d.id, d.data() as Record<string, unknown>)));
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'socialPosts');
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ posts: SocialPost[] }>('/api/db/social/posts?limit=80');
+      if (!cancelled) onPosts(data.posts || []);
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic(['social:posts'], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
-/**
- * Subscribes to the signed-in user's own Daylife posts so expired (>24h) Daylife items
- * remain privately available in their Board Archive even after newer global posts arrive.
- */
+export async function fetchLatestSocialPosts(maxCount = 60): Promise<SocialPost[]> {
+  const bounded = Math.max(10, Math.min(80, maxCount));
+  const data = await apiFetch<{ posts: SocialPost[] }>(
+    `/api/db/social/posts?limit=${encodeURIComponent(String(bounded))}`
+  );
+  return data.posts || [];
+}
+
 export function subscribeMyDaylifePosts(
   myUid: string,
   onPosts: (posts: SocialPost[]) => void
@@ -657,37 +345,41 @@ export function subscribeMyDaylifePosts(
     onPosts([]);
     return () => {};
   }
-  const q = query(
-    collection(db, 'socialPosts'),
-    where('ownerId', '==', myUid),
-    limit(60)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const mapped = snap.docs
-        .map((d) => mapSocialPost(d.id, d.data() as Record<string, unknown>))
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ posts: SocialPost[] }>(
+        `/api/db/social/posts?ownerId=${encodeURIComponent(myUid)}&limit=80`
+      );
+      if (cancelled) return;
+      const mapped = (data.posts || [])
         .filter((post) => post.postKind === 'daylife')
         .sort((a, b) => b.createdAtMs - a.createdAtMs);
       onPosts(mapped);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `socialPosts?ownerId=${myUid}`);
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic(['social:posts'], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function renewDaylifePost(postId: string): Promise<void> {
   if (!postId) return;
-  try {
-    await updateDoc(doc(db, 'socialPosts', postId), {
-      expiresAtMs: Date.now() + DAYLIFE_TTL_MS,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `socialPosts/${postId}`);
-  }
+  await apiFetch(`/api/db/social/posts/${encodeURIComponent(postId)}/renew`, {
+    method: 'POST',
+  });
 }
+
+// =========================================================================
+// MEDIA & FILE UPLOADS (LAPTOP DISK SERVER)
+// =========================================================================
 
 export interface UploadSocialMediaOptions {
   onProgress?: (
@@ -722,6 +414,7 @@ function sendXhrUpload(params: {
     }
     const xhr = new XMLHttpRequest();
     xhr.open('POST', params.url, true);
+    xhr.withCredentials = true;
     for (const [k, v] of Object.entries(params.headers)) {
       xhr.setRequestHeader(k, v);
     }
@@ -789,20 +482,6 @@ async function uploadFileResilient(
     throw new Error('Please sign in with Google to upload.');
   }
   const chunkThreshold = SOCIAL_LIMITS.uploadChunkBytes; // 4 MB
-
-  const runWithTokenRetry = async <T>(fn: (token: string) => Promise<T>): Promise<T> => {
-    let token = await currentUser.getIdToken(false);
-    try {
-      return await fn(token);
-    } catch (err) {
-      if (err instanceof HttpUploadStatusError && err.status === 401) {
-        token = await currentUser.getIdToken(true);
-        return await fn(token);
-      }
-      throw err;
-    }
-  };
-
   const isVideoMime = SUPPORTED_VIDEO_MIMES.has(mime);
 
   const pollVideoJob = async (
@@ -826,31 +505,30 @@ async function uploadFileResilient(
       });
 
       try {
-        const statusRes = await runWithTokenRetry(async (token) => {
-          const resp = await fetch(`/api/social/upload/status/${encodeURIComponent(jobId)}`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${token}` },
-            signal: options?.signal,
-          });
-          const parsed = (await resp.json().catch(() => ({}))) as {
-            status?: 'processing' | 'ready' | 'failed';
-            url?: string;
-            mediaType?: string;
-            sizeBytes?: number;
-            error?: string;
-          };
-          if (!resp.ok) {
-            throw new HttpUploadStatusError(
-              resp.status,
-              formatUploadHttpError(
-                resp.status,
-                parsed.error,
-                'Could not check video optimization progress.'
-              )
-            );
-          }
-          return parsed;
+        const statusToken = await getFirebaseBearerToken();
+        const resp = await fetch(`/api/social/upload/status/${encodeURIComponent(jobId)}`, {
+          method: 'GET',
+          credentials: 'include',
+          headers: statusToken ? { Authorization: `Bearer ${statusToken}` } : undefined,
+          signal: options?.signal,
         });
+        const statusRes = (await resp.json().catch(() => ({}))) as {
+          status?: 'processing' | 'ready' | 'failed';
+          url?: string;
+          mediaType?: string;
+          sizeBytes?: number;
+          error?: string;
+        };
+        if (!resp.ok) {
+          throw new HttpUploadStatusError(
+            resp.status,
+            formatUploadHttpError(
+              resp.status,
+              statusRes.error,
+              'Could not check video optimization progress.'
+            )
+          );
+        }
 
         transientErrors = 0;
         if (statusRes.status === 'ready' && statusRes.url) {
@@ -869,7 +547,13 @@ async function uploadFileResilient(
         options?.onProgress?.(99, file.size, file.size, 'optimizing');
       } catch (err) {
         if (options?.signal?.aborted) throw new Error('Upload cancelled.');
-        if (err instanceof HttpUploadStatusError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429) {
+        if (
+          err instanceof HttpUploadStatusError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 401 &&
+          err.status !== 429
+        ) {
           throw err;
         }
         if (
@@ -891,25 +575,24 @@ async function uploadFileResilient(
     throw new Error('Video optimization took too long. Please try a shorter clip.');
   };
 
-  // Single-request path for smaller non-video files (<= 4 MB); ALL videos use chunked upload for proxy safety
+  // Single-request path for smaller non-video files (<= 4 MB)
   if (!isVideoMime && file.size <= chunkThreshold) {
-    const res = await runWithTokenRetry((token) =>
-      sendXhrUpload({
-        url: '/api/social/upload-media',
-        headers: {
-          'Content-Type': mime,
-          Authorization: `Bearer ${token}`,
-        },
-        body: file,
-        timeoutMs: 10 * 60 * 1000,
-        signal: options?.signal,
-        onProgress: (loaded, total) => {
-          if (!options?.onProgress) return;
-          const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-          options.onProgress(pct, loaded, total, 'uploading');
-        },
-      })
-    );
+    const uploadToken = await getFirebaseBearerToken();
+    const res = await sendXhrUpload({
+      url: '/api/social/upload-media',
+      headers: {
+        'Content-Type': mime,
+        ...(uploadToken ? { Authorization: `Bearer ${uploadToken}` } : {}),
+      },
+      body: file,
+      timeoutMs: 10 * 60 * 1000,
+      signal: options?.signal,
+      onProgress: (loaded, total) => {
+        if (!options?.onProgress) return;
+        const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        options.onProgress(pct, loaded, total, 'uploading');
+      },
+    });
     if (res.status === 'processing' && typeof res.jobId === 'string' && res.jobId) {
       return pollVideoJob(res.jobId);
     }
@@ -920,32 +603,31 @@ async function uploadFileResilient(
     };
   }
 
-  // Unlimited MB chunked upload path (4 MB chunks stay safely below Cloud Run 32 MB proxy cap)
-  const initRes = await runWithTokenRetry(async (token) => {
-    const resp = await fetch('/api/social/upload/init', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ mimeType: mime, totalSize: file.size }),
-      signal: options?.signal,
-    });
-    const parsed = (await resp.json().catch(() => ({}))) as {
-      uploadId?: string;
-      chunkSize?: number;
-      error?: string;
-    };
-    if (!resp.ok || !parsed.uploadId) {
-      throw new HttpUploadStatusError(
-        resp.status,
-        formatUploadHttpError(resp.status, parsed.error, 'Could not start upload.')
-      );
-    }
-    return { uploadId: parsed.uploadId, chunkSize: parsed.chunkSize || chunkThreshold };
+  // Chunked upload directly to Laptop Database media storage
+  const initToken = await getFirebaseBearerToken();
+  const initResp = await fetch('/api/social/upload/init', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(initToken ? { Authorization: `Bearer ${initToken}` } : {}),
+    },
+    body: JSON.stringify({ mimeType: mime, totalSize: file.size }),
+    signal: options?.signal,
   });
+  const initParsed = (await initResp.json().catch(() => ({}))) as {
+    uploadId?: string;
+    chunkSize?: number;
+    error?: string;
+  };
+  if (!initResp.ok || !initParsed.uploadId) {
+    throw new HttpUploadStatusError(
+      initResp.status,
+      formatUploadHttpError(initResp.status, initParsed.error, 'Could not start upload.')
+    );
+  }
 
-  const chunkSize = Math.min(Math.max(initRes.chunkSize, 512 * 1024), chunkThreshold);
+  const chunkSize = Math.min(Math.max(initParsed.chunkSize || chunkThreshold, 512 * 1024), chunkThreshold);
   let offset = 0;
 
   while (offset < file.size) {
@@ -959,32 +641,37 @@ async function uploadFileResilient(
     let uploadedChunk = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        await runWithTokenRetry((token) =>
-          sendXhrUpload({
-            url: '/api/social/upload/chunk',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              Authorization: `Bearer ${token}`,
-              'x-upload-id': initRes.uploadId,
-              'x-chunk-offset': String(offset),
-            },
-            body: slice,
-            timeoutMs: 5 * 60 * 1000,
-            signal: options?.signal,
-            onProgress: (loadedInChunk) => {
-              if (!options?.onProgress) return;
-              const overall = Math.min(file.size, offset + loadedInChunk);
-              const pct = Math.min(99, Math.round((overall / file.size) * 100));
-              options.onProgress(pct, overall, file.size, 'uploading');
-            },
-          })
-        );
+        const chunkToken = await getFirebaseBearerToken();
+        await sendXhrUpload({
+          url: '/api/social/upload/chunk',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-upload-id': initParsed.uploadId,
+            'x-chunk-offset': String(offset),
+            ...(chunkToken ? { Authorization: `Bearer ${chunkToken}` } : {}),
+          },
+          body: slice,
+          timeoutMs: 5 * 60 * 1000,
+          signal: options?.signal,
+          onProgress: (loadedInChunk) => {
+            if (!options?.onProgress) return;
+            const overall = Math.min(file.size, offset + loadedInChunk);
+            const pct = Math.min(99, Math.round((overall / file.size) * 100));
+            options.onProgress(pct, overall, file.size, 'uploading');
+          },
+        });
         uploadedChunk = true;
         break;
       } catch (err) {
         lastErr = err;
         if (options?.signal?.aborted) throw new Error('Upload cancelled.');
-        if (err instanceof HttpUploadStatusError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429) {
+        if (
+          err instanceof HttpUploadStatusError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 401 &&
+          err.status !== 429
+        ) {
           throw err;
         }
         await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
@@ -1001,49 +688,45 @@ async function uploadFileResilient(
     options?.onProgress?.(99, file.size, file.size, 'optimizing');
   }
 
-  const completeRes = await runWithTokenRetry(async (token) => {
-    const resp = await fetch('/api/social/upload/complete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ uploadId: initRes.uploadId }),
-      signal: options?.signal,
-    });
-    const parsed = (await resp.json().catch(() => ({}))) as {
-      status?: 'processing' | 'ready';
-      jobId?: string;
-      url?: string;
-      mediaType?: string;
-      sizeBytes?: number;
-      error?: string;
-    };
-    if (!resp.ok) {
-      throw new HttpUploadStatusError(
-        resp.status,
-        formatUploadHttpError(resp.status, parsed.error, 'Could not finalize upload.')
-      );
-    }
-    if (parsed.status === 'processing' && parsed.jobId) {
-      return parsed;
-    }
-    if (!parsed.url) {
-      throw new HttpUploadStatusError(
-        resp.status,
-        formatUploadHttpError(resp.status, parsed.error, 'Could not finalize upload.')
-      );
-    }
-    return parsed;
+  const completeToken = await getFirebaseBearerToken();
+  const completeResp = await fetch('/api/social/upload/complete', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(completeToken ? { Authorization: `Bearer ${completeToken}` } : {}),
+    },
+    body: JSON.stringify({ uploadId: initParsed.uploadId }),
+    signal: options?.signal,
   });
+  const completeRes = (await completeResp.json().catch(() => ({}))) as {
+    status?: 'processing' | 'ready';
+    jobId?: string;
+    url?: string;
+    mediaType?: string;
+    sizeBytes?: number;
+    error?: string;
+  };
+  if (!completeResp.ok) {
+    throw new HttpUploadStatusError(
+      completeResp.status,
+      formatUploadHttpError(completeResp.status, completeRes.error, 'Could not finalize upload.')
+    );
+  }
 
   if (completeRes.status === 'processing' && completeRes.jobId) {
     return pollVideoJob(completeRes.jobId);
   }
+  if (!completeRes.url) {
+    throw new HttpUploadStatusError(
+      completeResp.status,
+      formatUploadHttpError(completeResp.status, completeRes.error, 'Could not finalize upload.')
+    );
+  }
 
   options?.onProgress?.(100, file.size, file.size, 'uploading');
   return {
-    url: completeRes.url || '',
+    url: completeRes.url,
     mediaType: completeRes.mediaType,
     sizeBytes: completeRes.sizeBytes ?? file.size,
   };
@@ -1081,7 +764,6 @@ export async function uploadSocialMediaFile(
     }
   }
 
-  // Prefer lightweight compressed data URL for normal photos (<= 15 MB); stream larger files via chunked server upload
   if (isImage && file.size <= 15 * 1024 * 1024) {
     try {
       const normalizedFile = file.type ? file : new File([file], file.name || 'photo.jpg', { type: mime });
@@ -1090,7 +772,7 @@ export async function uploadSocialMediaFile(
         return { mediaType: 'image', mediaUrl: dataUrl, sizeBytes: file.size };
       }
     } catch {
-      // Fall through to server upload
+      // Fall through to laptop server upload
     }
   }
 
@@ -1144,12 +826,8 @@ async function recompressDataUrlWithinBudget(
       if (!candidate.startsWith('data:image/webp;base64,') || candidate.length > maxChars) {
         candidate = canvas.toDataURL('image/jpeg', step.quality);
       }
-      if (candidate.length < best.length) {
-        best = candidate;
-      }
-      if (best.length <= maxChars) {
-        return best;
-      }
+      if (candidate.length < best.length) best = candidate;
+      if (best.length <= maxChars) return best;
     }
     return best;
   } catch {
@@ -1163,11 +841,16 @@ export async function uploadCollagePhotoFiles(
   options?: {
     onProgress?: (completed: number, total: number) => void;
     signal?: AbortSignal;
+    maxPhotos?: number;
   }
 ): Promise<string[]> {
-  const remainingSlots = Math.max(0, MAX_COLLAGE_PHOTOS - existingUrls.length);
+  const maxPhotos =
+    typeof options?.maxPhotos === 'number' && options.maxPhotos > 0
+      ? Math.min(options.maxPhotos, MAX_COLLAGE_PHOTOS)
+      : MAX_COLLAGE_PHOTOS;
+  const remainingSlots = Math.max(0, maxPhotos - existingUrls.length);
   if (remainingSlots === 0) {
-    throw new Error(`You can add up to ${MAX_COLLAGE_PHOTOS} photos in one collage.`);
+    throw new Error(`You can add up to ${maxPhotos} photos at once.`);
   }
   const picked = files.slice(0, remainingSlots);
   if (picked.length === 0) return existingUrls.slice();
@@ -1177,7 +860,6 @@ export async function uploadCollagePhotoFiles(
   const maxDimension = totalCount >= 6 ? 960 : totalCount >= 3 ? 1080 : 1280;
   const initialQuality = totalCount >= 6 ? 0.72 : 0.76;
 
-  // Rebalance existing data URLs if user started with 1 large photo and expanded into a multi-photo collage
   const rebalancedExisting: string[] = [];
   for (const url of existingUrls) {
     if (options?.signal?.aborted) throw new Error('Upload cancelled.');
@@ -1213,7 +895,7 @@ export async function uploadCollagePhotoFiles(
           photoUrl = compressed;
         }
       } catch {
-        // Fall through to server upload
+        // Fall through to laptop server upload
       }
     }
 
@@ -1229,8 +911,7 @@ export async function uploadCollagePhotoFiles(
     options?.onProgress?.(i + 1, picked.length);
   }
 
-  const combined = [...rebalancedExisting, ...uploadedUrls].slice(0, MAX_COLLAGE_PHOTOS);
-  // Final safety guard to keep combined Firestore document well below 1 MiB
+  const combined = [...rebalancedExisting, ...uploadedUrls].slice(0, maxPhotos);
   if (estimateCollageFirestoreChars(combined) > MAX_COLLAGE_TOTAL_CHARS) {
     const tightBudget = computePerPhotoCharBudget(combined.length);
     const tightened: string[] = [];
@@ -1304,14 +985,17 @@ export async function createSocialPost(
       : [];
   const isCollage = mediaType === 'image' && rawCollageUrls.length > 1;
   const mediaUrl =
-    mediaType === 'none' ? '' : (isCollage ? rawCollageUrls[0] : mediaUrlRaw.trim());
+    mediaType === 'none' ? '' : isCollage ? rawCollageUrls[0] : mediaUrlRaw.trim();
   const collageLayout = isCollage ? sanitizeCollageLayout(extra?.collageLayout) : undefined;
   const audioUrl = audio?.url?.trim() || '';
   const audioTitle = (audio?.title || '').trim().slice(0, SOCIAL_LIMITS.audioTitleMax);
   const dispatchTag = sanitizeDispatchTag(extra?.dispatchTag);
   const postKind = sanitizePostKind(extra?.postKind);
   const mentionedUids = Array.isArray(extra?.mentionedUids)
-    ? Array.from(new Set(extra.mentionedUids.map((id) => id.trim()).filter(Boolean))).slice(0, MAX_MENTIONS_PER_ITEM)
+    ? Array.from(new Set(extra.mentionedUids.map((id) => id.trim()).filter(Boolean))).slice(
+        0,
+        MAX_MENTIONS_PER_ITEM
+      )
     : [];
 
   if (postKind === 'daylife' && mediaType !== 'image' && mediaType !== 'video') {
@@ -1337,9 +1021,7 @@ export async function createSocialPost(
     throw new Error('That song URL is not allowed. Use an uploaded audio file or a secure https:// link.');
   }
 
-  const ref = doc(collection(db, 'socialPosts'));
   const postData: Record<string, unknown> = {
-    ownerId: author.uid,
     authorName: clampDisplayName(author.displayName),
     authorUsername: formatSocialHandle(author.username),
     authorPhotoUrl: safePublicPhoto(author.photoUrl),
@@ -1348,8 +1030,6 @@ export async function createSocialPost(
     mediaType,
     mediaUrl,
     postKind,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
   };
   if (isCollage) {
     postData.mediaUrls = rawCollageUrls;
@@ -1361,12 +1041,8 @@ export async function createSocialPost(
         ? extra.expiresAtMs
         : Date.now() + DAYLIFE_TTL_MS;
   }
-  if (dispatchTag) {
-    postData.dispatchTag = dispatchTag;
-  }
-  if (mentionedUids.length > 0) {
-    postData.mentionedUids = mentionedUids;
-  }
+  if (dispatchTag) postData.dispatchTag = dispatchTag;
+  if (mentionedUids.length > 0) postData.mentionedUids = mentionedUids;
   if (audioUrl) {
     postData.audioUrl = audioUrl;
     if (audioTitle) postData.audioTitle = audioTitle;
@@ -1376,19 +1052,17 @@ export async function createSocialPost(
     postData.wallOwnerName = clampDisplayName(wallTarget.displayName);
   }
 
-  try {
-    await setDoc(ref, postData);
-    return ref.id;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `socialPosts/${ref.id}`);
-  }
+  const res = await apiFetch<{ post: SocialPost }>('/api/db/social/posts', {
+    method: 'POST',
+    body: JSON.stringify(postData),
+  });
+  return res.post.id;
 }
 
 export async function spreadSocialPost(
   author: SocialProfile,
   originalPost: SocialPost
 ): Promise<string> {
-  const ref = doc(collection(db, 'socialPosts'));
   const originId = originalPost.spreadFromId || originalPost.id;
   const originName = clampDisplayName(originalPost.spreadFromAuthorName || originalPost.authorName);
   const originUsername = formatSocialHandle(
@@ -1402,34 +1076,38 @@ export async function spreadSocialPost(
           .slice(0, MAX_COLLAGE_PHOTOS)
       : [];
   const hasCollage = collageUrls.length > 1;
+  const mediaUrl =
+    originalPost.mediaType === 'none'
+      ? ''
+      : hasCollage
+        ? collageUrls[0]
+        : originalPost.mediaUrl;
+
+  if (!originalPost.caption.trim() && originalPost.mediaType === 'none') {
+    throw new Error('Cannot spread an empty post.');
+  }
+  if (!isSafeMediaUrl(mediaUrl, originalPost.mediaType)) {
+    throw new Error('This post contains unsupported media and cannot be spread.');
+  }
+
   const postData: Record<string, unknown> = {
-    ownerId: author.uid,
     authorName: clampDisplayName(author.displayName),
     authorUsername: formatSocialHandle(author.username),
     authorPhotoUrl: safePublicPhoto(author.photoUrl),
     authorPreset: (author.avatarPreset || 'sky').slice(0, 30),
     caption: originalPost.caption.trim().slice(0, SOCIAL_LIMITS.captionMax),
     mediaType: originalPost.mediaType,
-    mediaUrl:
-      originalPost.mediaType === 'none'
-        ? ''
-        : hasCollage
-          ? collageUrls[0]
-          : originalPost.mediaUrl,
+    mediaUrl,
     postKind: 'post',
     spreadFromId: originId,
     spreadFromAuthorName: originName,
     spreadFromAuthorUsername: originUsername,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
   };
   if (hasCollage) {
     postData.mediaUrls = collageUrls;
     postData.collageLayout = sanitizeCollageLayout(originalPost.collageLayout);
   }
-  if (dispatchTag) {
-    postData.dispatchTag = dispatchTag;
-  }
+  if (dispatchTag) postData.dispatchTag = dispatchTag;
   if (originalPost.audioUrl && isSafeAudioUrl(originalPost.audioUrl)) {
     postData.audioUrl = originalPost.audioUrl;
     if (originalPost.audioTitle) {
@@ -1437,19 +1115,11 @@ export async function spreadSocialPost(
     }
   }
 
-  if (!postData.caption && originalPost.mediaType === 'none') {
-    throw new Error('Cannot spread an empty post.');
-  }
-  if (!isSafeMediaUrl(String(postData.mediaUrl), originalPost.mediaType)) {
-    throw new Error('This post contains unsupported media and cannot be spread.');
-  }
-
-  try {
-    await setDoc(ref, postData);
-    return ref.id;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `socialPosts/${ref.id}`);
-  }
+  const res = await apiFetch<{ post: SocialPost }>('/api/db/social/posts', {
+    method: 'POST',
+    body: JSON.stringify(postData),
+  });
+  return res.post.id;
 }
 
 export async function submitSocialReport(
@@ -1465,80 +1135,68 @@ export async function submitSocialReport(
   if (!reporterUid || !params.targetId) {
     throw new Error('Missing report details.');
   }
-  const ref = doc(collection(db, 'socialReports'));
-  const payload: Record<string, unknown> = {
-    reporterId: reporterUid,
-    targetType: params.targetType,
-    targetId: params.targetId,
-    reason: params.reason,
-    createdAt: serverTimestamp(),
-  };
-  if (params.targetUserId) {
-    payload.targetUserId = params.targetUserId;
-  }
-  const cleanDetails = (params.details || '').trim().slice(0, 500);
-  if (cleanDetails) {
-    payload.details = cleanDetails;
-  }
-  try {
-    await setDoc(ref, payload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `socialReports/${ref.id}`);
-  }
+  await apiFetch('/api/db/social/reports', {
+    method: 'POST',
+    body: JSON.stringify({
+      targetType: params.targetType,
+      targetId: params.targetId,
+      targetUserId: params.targetUserId,
+      reason: params.reason,
+      details: (params.details || '').trim().slice(0, 500),
+    }),
+  });
 }
 
 export async function deleteSocialPost(postId: string): Promise<void> {
-  const path = `socialPosts/${postId}`;
-  try {
-    await deleteDoc(doc(db, 'socialPosts', postId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiFetch(`/api/db/social/posts/${encodeURIComponent(postId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export function subscribePostLikes(
   postId: string,
   onChange: (likerIds: Set<string>) => void
 ): Unsubscribe {
-  return onSnapshot(
-    query(collection(db, 'socialPosts', postId, 'likes'), limit(200)),
-    (snap) => {
-      const ids = new Set<string>();
-      snap.forEach((d) => ids.add(d.id));
-      onChange(ids);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `socialPosts/${postId}/likes`);
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ likes: Array<{ uid: string }> }>(
+        `/api/db/social/posts/${encodeURIComponent(postId)}/interactions`
+      );
+      if (!cancelled) {
+        onChange(new Set((data.likes || []).map((l) => l.uid)));
+      }
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic([`social:post:${postId}`], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function togglePostLike(
   postId: string,
-  myUid: string,
-  currentlyLiked: boolean
+  _myUid: string,
+  _currentlyLiked: boolean
 ): Promise<void> {
-  const path = `socialPosts/${postId}/likes/${myUid}`;
-  const ref = doc(db, 'socialPosts', postId, 'likes', myUid);
-  try {
-    if (currentlyLiked) {
-      await deleteDoc(ref);
-    } else {
-      await setDoc(ref, {
-        ownerId: myUid,
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, currentlyLiked ? OperationType.DELETE : OperationType.CREATE, path);
-  }
+  await apiFetch(`/api/db/social/posts/${encodeURIComponent(postId)}/like`, {
+    method: 'POST',
+  });
 }
 
 export async function fetchPostCommentCount(postId: string): Promise<number> {
   if (!postId) return 0;
   try {
-    const snap = await getCountFromServer(collection(db, 'socialPosts', postId, 'comments'));
-    return snap.data().count || 0;
+    const data = await apiFetch<{ comments: PostComment[] }>(
+      `/api/db/social/posts/${encodeURIComponent(postId)}/interactions`
+    );
+    return (data.comments || []).length;
   } catch {
     return 0;
   }
@@ -1549,113 +1207,92 @@ export function subscribePostComments(
   onComments: (comments: PostComment[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, 'socialPosts', postId, 'comments'),
-    orderBy('createdAt', 'asc'),
-    limit(60)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onComments(snap.docs.map((d) => mapPostComment(d.id, d.data() as Record<string, unknown>)));
-    },
-    (err) => {
-      if (onError) {
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ comments: PostComment[] }>(
+        `/api/db/social/posts/${encodeURIComponent(postId)}/interactions`
+      );
+      if (!cancelled) onComments(data.comments || []);
+    } catch (err) {
+      if (!cancelled && onError) {
         onError(err instanceof Error ? err : new Error('Could not load comments.'));
-        return;
       }
-      handleFirestoreError(err, OperationType.LIST, `socialPosts/${postId}/comments`);
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic([`social:post:${postId}`], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function addPostComment(
   postId: string,
-  author: SocialProfile,
+  _author: SocialProfile,
   textRaw: string,
   options?: { mentionedUids?: ReadonlyArray<string>; replyToName?: string }
 ): Promise<void> {
   const text = textRaw.trim().slice(0, SOCIAL_LIMITS.commentMax);
   if (!text) return;
   const mentionedUids = Array.isArray(options?.mentionedUids)
-    ? Array.from(new Set(options.mentionedUids.map((id) => id.trim()).filter(Boolean))).slice(0, MAX_MENTIONS_PER_ITEM)
+    ? Array.from(new Set(options.mentionedUids.map((id) => id.trim()).filter(Boolean))).slice(
+        0,
+        MAX_MENTIONS_PER_ITEM
+      )
     : [];
   const replyToName = (options?.replyToName || '').trim().slice(0, SOCIAL_LIMITS.displayNameMax);
 
-  const ref = doc(collection(db, 'socialPosts', postId, 'comments'));
-  const payload: Record<string, unknown> = {
-    ownerId: author.uid,
-    authorName: clampDisplayName(author.displayName),
-    authorUsername: formatSocialHandle(author.username),
-    authorPhotoUrl: safePublicPhoto(author.photoUrl),
-    authorPreset: (author.avatarPreset || 'sky').slice(0, 30),
-    text,
-    createdAt: serverTimestamp(),
-  };
-  if (mentionedUids.length > 0) {
-    payload.mentionedUids = mentionedUids;
-  }
-  if (replyToName) {
-    payload.replyToName = replyToName;
-  }
-
-  try {
-    await setDoc(ref, payload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `socialPosts/${postId}/comments/${ref.id}`);
-  }
+  await apiFetch(`/api/db/social/posts/${encodeURIComponent(postId)}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({
+      text,
+      mentionedUids: mentionedUids.length > 0 ? mentionedUids : undefined,
+      replyToName: replyToName || undefined,
+    }),
+  });
 }
 
 export async function deletePostComment(postId: string, commentId: string): Promise<void> {
-  const path = `socialPosts/${postId}/comments/${commentId}`;
-  try {
-    await deleteDoc(doc(db, 'socialPosts', postId, 'comments', commentId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiFetch(
+    `/api/db/social/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' }
+  );
 }
+
+// =========================================================================
+// DIRECT MESSAGES
+// =========================================================================
 
 export function subscribeMyConversations(
   myUid: string,
   onConversations: (conversations: SocialConversation[]) => void
 ): Unsubscribe {
-  const mapA = new Map<string, SocialConversation>();
-  const mapB = new Map<string, SocialConversation>();
-
-  const emit = () => {
-    const merged = new Map<string, SocialConversation>();
-    mapA.forEach((v, k) => merged.set(k, v));
-    mapB.forEach((v, k) => merged.set(k, v));
-    onConversations(Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+  if (!myUid) {
+    onConversations([]);
+    return () => {};
+  }
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ conversations: SocialConversation[] }>(
+        '/api/db/social/conversations'
+      );
+      if (!cancelled) onConversations(data.conversations || []);
+    } catch {
+      // Ignore transient errors
+    }
   };
-
-  const unsubA = onSnapshot(
-    query(collection(db, 'conversations'), where('participantA', '==', myUid), limit(40)),
-    (snap) => {
-      mapA.clear();
-      snap.forEach((d) => mapA.set(d.id, mapConversation(d.id, d.data() as Record<string, unknown>)));
-      emit();
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'conversations');
-    }
-  );
-
-  const unsubB = onSnapshot(
-    query(collection(db, 'conversations'), where('participantB', '==', myUid), limit(40)),
-    (snap) => {
-      mapB.clear();
-      snap.forEach((d) => mapB.set(d.id, mapConversation(d.id, d.data() as Record<string, unknown>)));
-      emit();
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'conversations');
-    }
-  );
-
+  void load();
+  const unsub = subscribeDbTopic(['social:convs'], () => void load(), {
+    onReconnect: () => void load(),
+  });
   return () => {
-    unsubA();
-    unsubB();
+    cancelled = true;
+    unsub();
   };
 }
 
@@ -1664,78 +1301,50 @@ export async function openOrCreateConversation(
   other: SocialProfile,
   existingConversations: ReadonlyArray<SocialConversation>
 ): Promise<SocialConversation> {
-  const convId = buildConversationId(me.uid, other.uid);
-  const existing = existingConversations.find((c) => c.id === convId);
+  const existing = existingConversations.find(
+    (c) =>
+      (c.participantA === me.uid && c.participantB === other.uid) ||
+      (c.participantB === me.uid && c.participantA === other.uid)
+  );
   if (existing) return existing;
 
-  const [participantA, participantB] = orderConversationParticipants(me.uid, other.uid);
-  const profA = participantA === me.uid ? me : other;
-  const profB = participantB === me.uid ? me : other;
-  const payload = {
-    participantA,
-    participantB,
-    participantAName: clampDisplayName(profA.displayName),
-    participantBName: clampDisplayName(profB.displayName),
-    participantAPhoto: safePublicPhoto(profA.photoUrl),
-    participantBPhoto: safePublicPhoto(profB.photoUrl),
-    participantAPreset: (profA.avatarPreset || 'sky').slice(0, 30),
-    participantBPreset: (profB.avatarPreset || 'sky').slice(0, 30),
-    lastMessage: '',
-    lastSenderId: me.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await setDoc(doc(db, 'conversations', convId), payload);
-  } catch {
-    // If created concurrently by the other participant, fall through and read it
-    try {
-      const snap = await getDoc(doc(db, 'conversations', convId));
-      if (snap.exists()) {
-        return mapConversation(snap.id, snap.data() as Record<string, unknown>);
-      }
-    } catch (readErr) {
-      handleFirestoreError(readErr, OperationType.GET, `conversations/${convId}`);
+  const data = await apiFetch<{ conversation: SocialConversation }>(
+    '/api/db/social/conversations/open',
+    {
+      method: 'POST',
+      body: JSON.stringify({ me, otherUid: other.uid, other }),
     }
-  }
-
-  const now = Date.now();
-  return {
-    id: convId,
-    participantA,
-    participantB,
-    participantAName: payload.participantAName,
-    participantBName: payload.participantBName,
-    participantAPhoto: payload.participantAPhoto,
-    participantBPhoto: payload.participantBPhoto,
-    participantAPreset: payload.participantAPreset,
-    participantBPreset: payload.participantBPreset,
-    lastMessage: '',
-    lastSenderId: me.uid,
-    createdAtMs: now,
-    updatedAtMs: now,
-  };
+  );
+  return data.conversation;
 }
 
 export function subscribeMessages(
   convId: string,
   onMessages: (messages: SocialMessage[]) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, 'conversations', convId, 'messages'),
-    orderBy('createdAt', 'asc'),
-    limit(100)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onMessages(snap.docs.map((d) => mapMessage(d.id, d.data() as Record<string, unknown>)));
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `conversations/${convId}/messages`);
+  if (!convId) {
+    onMessages([]);
+    return () => {};
+  }
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ messages: SocialMessage[] }>(
+        `/api/db/social/conversations/${encodeURIComponent(convId)}/messages`
+      );
+      if (!cancelled) onMessages(data.messages || []);
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic([`dm:${convId}`, 'social:convs'], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function uploadSocialAttachmentFile(
@@ -1790,67 +1399,34 @@ export async function sendChatMessage(
     throw new Error('Invalid media attachment.');
   }
 
-  const msgRef = doc(collection(db, 'conversations', conv.id, 'messages'));
-  const convRef = doc(db, 'conversations', conv.id);
-  const isSenderA = sender.uid === conv.participantA;
-  const senderPatch = isSenderA
-    ? {
-        participantAName: clampDisplayName(sender.displayName),
-        participantAPhoto: safePublicPhoto(sender.photoUrl),
-        participantAPreset: (sender.avatarPreset || 'sky').slice(0, 30),
-      }
-    : {
-        participantBName: clampDisplayName(sender.displayName),
-        participantBPhoto: safePublicPhoto(sender.photoUrl),
-        participantBPreset: (sender.avatarPreset || 'sky').slice(0, 30),
-      };
-
-  const msgPayload: Record<string, unknown> = {
-    ownerId: sender.uid,
-    text,
-    mediaType,
-    mediaUrl,
-    createdAt: serverTimestamp(),
-  };
-  if (mediaType === 'file') {
-    if (fileMeta?.fileName) {
-      msgPayload.fileName = fileMeta.fileName.trim().slice(0, SOCIAL_LIMITS.fileNameMax);
-    }
-    if (typeof fileMeta?.fileSize === 'number' && Number.isFinite(fileMeta.fileSize) && fileMeta.fileSize >= 0) {
-      msgPayload.fileSize = Math.round(fileMeta.fileSize);
-    }
-  }
-
-  const lastLabel =
-    mediaType === 'file' && !text && fileMeta?.fileName
-      ? `Sent file: ${fileMeta.fileName}`.slice(0, SOCIAL_LIMITS.lastMessageMax)
-      : truncateForLastMessage(text, mediaType);
-
-  const batch = writeBatch(db);
-  batch.set(msgRef, msgPayload);
-  batch.update(convRef, {
-    ...senderPatch,
-    lastMessage: lastLabel,
-    lastSenderId: sender.uid,
-    updatedAt: serverTimestamp(),
+  await apiFetch(`/api/db/social/conversations/${encodeURIComponent(conv.id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      text,
+      mediaType,
+      mediaUrl,
+      fileName:
+        mediaType === 'file' && fileMeta?.fileName
+          ? fileMeta.fileName.trim().slice(0, SOCIAL_LIMITS.fileNameMax)
+          : undefined,
+      fileSize:
+        mediaType === 'file' && typeof fileMeta?.fileSize === 'number'
+          ? Math.round(fileMeta.fileSize)
+          : undefined,
+    }),
   });
 
-  try {
-    await batch.commit();
-    const recipientUid = sender.uid === conv.participantA ? conv.participantB : conv.participantA;
-    if (recipientUid) {
-      void notifyCircleMessagePush({
-        recipientUids: [recipientUid],
-        kind: 'dm',
-        senderName: clampDisplayName(sender.displayName),
-        previewText: text,
-        mediaType,
-        fileName: fileMeta?.fileName,
-        convId: conv.id,
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `conversations/${conv.id}/messages/${msgRef.id}`);
+  const recipientUid = sender.uid === conv.participantA ? conv.participantB : conv.participantA;
+  if (recipientUid) {
+    void notifyCircleMessagePush({
+      recipientUids: [recipientUid],
+      kind: 'dm',
+      senderName: clampDisplayName(sender.displayName),
+      previewText: text,
+      mediaType,
+      fileName: fileMeta?.fileName,
+      convId: conv.id,
+    });
   }
 }
 
@@ -1863,128 +1439,72 @@ export async function editChatMessage(
   if (!nextText && message.mediaType === 'none') {
     throw new Error('Edited message cannot be empty.');
   }
-  const path = `conversations/${conv.id}/messages/${message.id}`;
-  try {
-    await updateDoc(doc(db, 'conversations', conv.id, 'messages', message.id), {
-      text: nextText,
-      isEdited: true,
-      editedAtMs: Date.now(),
-    });
-    const latestSnap = await getDocs(
-      query(
-        collection(db, 'conversations', conv.id, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      )
-    );
-    const latestDoc = latestSnap.docs[0];
-    const parentPatch = buildChatThreadSyncOnEdit({
-      editedMessageId: message.id,
-      editedMediaType: message.mediaType,
-      nextText,
-      latestMessageId: latestDoc?.id,
-      pinnedMessageId: conv.pinnedMessageId,
-    });
-    if (Object.keys(parentPatch).length > 0) {
-      await updateDoc(doc(db, 'conversations', conv.id), parentPatch);
+  await apiFetch(
+    `/api/db/social/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(message.id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ text: nextText }),
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  );
 }
 
 export async function deleteChatMessage(
   conv: SocialConversation,
   messageId: string
 ): Promise<void> {
-  const path = `conversations/${conv.id}/messages/${messageId}`;
-  try {
-    await deleteDoc(doc(db, 'conversations', conv.id, 'messages', messageId));
-    const latestSnap = await getDocs(
-      query(
-        collection(db, 'conversations', conv.id, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      )
-    );
-    const latestDoc = latestSnap.docs[0];
-    const remainingLatest = latestDoc
-      ? mapMessage(latestDoc.id, latestDoc.data() as Record<string, unknown>)
-      : null;
-    const parentPatch = buildChatThreadSyncOnDelete({
-      deletedMessageId: messageId,
-      pinnedMessageId: conv.pinnedMessageId,
-      remainingLatest: remainingLatest
-        ? {
-            text: remainingLatest.text,
-            mediaType: remainingLatest.mediaType,
-            ownerId: remainingLatest.ownerId,
-          }
-        : null,
-    });
-    await updateDoc(doc(db, 'conversations', conv.id), parentPatch);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiFetch(
+    `/api/db/social/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(messageId)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export async function updateConversationTheme(convId: string, theme: ChatThemeId): Promise<void> {
-  const path = `conversations/${convId}`;
-  try {
-    await updateDoc(doc(db, 'conversations', convId), {
-      chatTheme: sanitizeChatTheme(theme),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/conversations/${encodeURIComponent(convId)}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify({ chatTheme: sanitizeChatTheme(theme) }),
+  });
 }
 
 export async function updateConversationNicknames(
   conv: SocialConversation,
   nextNicknames: { nicknameA: string; nicknameB: string }
 ): Promise<void> {
-  const path = `conversations/${conv.id}`;
-  try {
-    await updateDoc(doc(db, 'conversations', conv.id), {
+  await apiFetch(`/api/db/social/conversations/${encodeURIComponent(conv.id)}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify({
       nicknameA: nextNicknames.nicknameA.trim().slice(0, SOCIAL_LIMITS.displayNameMax),
       nicknameB: nextNicknames.nicknameB.trim().slice(0, SOCIAL_LIMITS.displayNameMax),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+    }),
+  });
 }
 
 export async function pinConversationMessage(
   convId: string,
   msg: SocialMessage | null
 ): Promise<void> {
-  const path = `conversations/${convId}`;
-  try {
-    if (!msg) {
-      await updateDoc(doc(db, 'conversations', convId), {
-        pinnedMessageId: '',
-        pinnedMessageText: '',
-        pinnedMessageMediaType: 'none',
-        pinnedMessageSenderId: '',
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    }
-    const preview =
-      msg.text.trim() ||
-      (msg.mediaType === 'file' && msg.fileName ? msg.fileName : truncateForLastMessage('', msg.mediaType));
-    await updateDoc(doc(db, 'conversations', convId), {
-      pinnedMessageId: msg.id.slice(0, 128),
-      pinnedMessageText: preview.slice(0, SOCIAL_LIMITS.lastMessageMax),
-      pinnedMessageMediaType: msg.mediaType,
-      pinnedMessageSenderId: msg.ownerId.slice(0, 128),
-      updatedAt: serverTimestamp(),
+  if (!msg) {
+    await apiFetch(`/api/db/social/conversations/${encodeURIComponent(convId)}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pinMessage: { id: null } }),
     });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    return;
   }
+  const preview =
+    msg.text.trim() ||
+    (msg.mediaType === 'file' && msg.fileName
+      ? msg.fileName
+      : truncateForLastMessage('', msg.mediaType));
+  await apiFetch(`/api/db/social/conversations/${encodeURIComponent(convId)}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      pinMessage: {
+        id: msg.id.slice(0, 128),
+        text: preview.slice(0, SOCIAL_LIMITS.lastMessageMax),
+        mediaType: msg.mediaType,
+        senderId: msg.ownerId.slice(0, 128),
+      },
+    }),
+  });
 }
 
 export async function toggleConversationGhost(
@@ -1992,22 +1512,13 @@ export async function toggleConversationGhost(
   myUid: string,
   ghost: boolean
 ): Promise<void> {
-  const path = `conversations/${conv.id}`;
-  const isParticipantA = myUid === conv.participantA;
-  const isParticipantB = myUid === conv.participantB;
-  if (!isParticipantA && !isParticipantB) {
+  if (myUid !== conv.participantA && myUid !== conv.participantB) {
     throw new Error('Only conversation participants can change Ghost status.');
   }
-  try {
-    await updateDoc(
-      doc(db, 'conversations', conv.id),
-      isParticipantA
-        ? { ghostedByA: ghost, updatedAt: serverTimestamp() }
-        : { ghostedByB: ghost, updatedAt: serverTimestamp() }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/conversations/${encodeURIComponent(conv.id)}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ghosted: ghost }),
+  });
 }
 
 export function subscribeSocialPostActivity(
@@ -2046,136 +1557,89 @@ export function subscribeSocialPostActivity(
     return () => {};
   }
 
-  const likesByPost = new Map<
-    string,
-    Array<{
-      id: string;
-      postId: string;
-      postOwnerUid: string;
-      postOwnerName: string;
-      postCaption: string;
-      likerUid: string;
-      createdAtMs: number;
-    }>
-  >();
-  const commentsByPost = new Map<
-    string,
-    Array<{
-      id: string;
-      postId: string;
-      postOwnerUid: string;
-      postOwnerName: string;
-      postCaption: string;
-      authorUid: string;
-      authorName: string;
-      authorUsername?: string;
-      authorPhotoUrl?: string;
-      authorPreset?: string;
-      text: string;
-      mentionedUids?: string[];
-      createdAtMs: number;
-    }>
-  >();
+  const byId = new Map(watched.map((p) => [p.id, p]));
+  const postIds = watched.map((p) => p.id);
+  let cancelled = false;
 
-  const emit = () => {
-    const likes = Array.from(likesByPost.values()).flat();
-    const comments = Array.from(commentsByPost.values()).flat();
-    onActivity({ likes, comments });
+  const load = async () => {
+    try {
+      const data = await apiFetch<{
+        likes: Array<{
+          id: string;
+          postId: string;
+          actorUid: string;
+          actorName: string;
+          actorPhotoUrl?: string;
+          createdAtMs: number;
+        }>;
+        comments: Array<{
+          id: string;
+          postId: string;
+          actorUid: string;
+          actorName: string;
+          actorPhotoUrl?: string;
+          text: string;
+          replyToName?: string;
+          createdAtMs: number;
+        }>;
+      }>('/api/db/social/posts/activity', {
+        method: 'POST',
+        body: JSON.stringify({ postIds }),
+      });
+      if (cancelled) return;
+
+      const likes = (data.likes || [])
+        .filter((l) => l.actorUid !== myUid)
+        .map((l) => {
+          const post = byId.get(l.postId);
+          return {
+            id: l.id,
+            postId: l.postId,
+            postOwnerUid: post?.ownerId || '',
+            postOwnerName: post?.authorName || 'Member',
+            postCaption: post?.caption || '',
+            likerUid: l.actorUid,
+            createdAtMs: l.createdAtMs,
+          };
+        });
+
+      const comments = (data.comments || [])
+        .filter((c) => c.actorUid !== myUid)
+        .map((c) => {
+          const post = byId.get(c.postId);
+          return {
+            id: c.id,
+            postId: c.postId,
+            postOwnerUid: post?.ownerId || '',
+            postOwnerName: post?.authorName || 'Member',
+            postCaption: post?.caption || '',
+            authorUid: c.actorUid,
+            authorName: c.actorName,
+            authorPhotoUrl: c.actorPhotoUrl,
+            text: c.text,
+            createdAtMs: c.createdAtMs,
+          };
+        });
+
+      onActivity({ likes, comments });
+    } catch {
+      // Ignore transient errors
+    }
   };
 
-  const unsubs: Unsubscribe[] = [];
-
-  for (const post of watched) {
-    const unsubLikes = onSnapshot(
-      query(collection(db, 'socialPosts', post.id, 'likes'), limit(40)),
-      (snap) => {
-        const items: Array<{
-          id: string;
-          postId: string;
-          postOwnerUid: string;
-          postOwnerName: string;
-          postCaption: string;
-          likerUid: string;
-          createdAtMs: number;
-        }> = [];
-        snap.forEach((d) => {
-          const data = d.data() as Record<string, unknown>;
-          const likerUid = typeof data.ownerId === 'string' ? data.ownerId : d.id;
-          if (likerUid === myUid) return;
-          items.push({
-            id: `${post.id}:${d.id}`,
-            postId: post.id,
-            postOwnerUid: post.ownerId,
-            postOwnerName: post.authorName,
-            postCaption: post.caption,
-            likerUid,
-            createdAtMs: toMs(data.createdAt),
-          });
-        });
-        likesByPost.set(post.id, items);
-        emit();
-      },
-      () => {
-        // Ignore transient per-post listener errors
-      }
-    );
-    unsubs.push(unsubLikes);
-
-    const unsubComments = onSnapshot(
-      query(
-        collection(db, 'socialPosts', post.id, 'comments'),
-        orderBy('createdAt', 'desc'),
-        limit(20)
-      ),
-      (snap) => {
-        const items: Array<{
-          id: string;
-          postId: string;
-          postOwnerUid: string;
-          postOwnerName: string;
-          postCaption: string;
-          authorUid: string;
-          authorName: string;
-          authorUsername?: string;
-          authorPhotoUrl?: string;
-          authorPreset?: string;
-          text: string;
-          mentionedUids?: string[];
-          createdAtMs: number;
-        }> = [];
-        snap.forEach((d) => {
-          const mapped = mapPostComment(d.id, d.data() as Record<string, unknown>);
-          if (mapped.ownerId === myUid) return;
-          items.push({
-            id: mapped.id,
-            postId: post.id,
-            postOwnerUid: post.ownerId,
-            postOwnerName: post.authorName,
-            postCaption: post.caption,
-            authorUid: mapped.ownerId,
-            authorName: mapped.authorName,
-            authorUsername: mapped.authorUsername,
-            authorPhotoUrl: mapped.authorPhotoUrl,
-            authorPreset: mapped.authorPreset,
-            text: mapped.text,
-            mentionedUids: mapped.mentionedUids,
-            createdAtMs: mapped.createdAtMs,
-          });
-        });
-        commentsByPost.set(post.id, items);
-        emit();
-      },
-      () => {
-        // Ignore transient per-post listener errors
-      }
-    );
-    unsubs.push(unsubComments);
-  }
-
+  void load();
+  const unsub = subscribeDbTopic(['social:posts', 'social:post:*'], () => void load(), {
+    onReconnect: () => void load(),
+  });
   return () => {
-    unsubs.forEach((fn) => fn());
+    cancelled = true;
+    unsub();
   };
 }
+
+// =========================================================================
+// GROUP FORUMS
+// =========================================================================
 
 export function subscribeMyGroupForums(
   myUid: string,
@@ -2185,23 +1649,23 @@ export function subscribeMyGroupForums(
     onForums([]);
     return () => {};
   }
-  const q = query(
-    collection(db, 'groupForums'),
-    where('memberIds', 'array-contains', myUid),
-    limit(40)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const next = snap.docs
-        .map((d) => mapGroupForum(d.id, d.data() as Record<string, unknown>))
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      onForums(next);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'groupForums');
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ forums: GroupForum[] }>('/api/db/social/forums');
+      if (!cancelled) onForums(data.forums || []);
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic(['social:forums'], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function createGroupForum(
@@ -2218,61 +1682,45 @@ export async function createGroupForum(
     throw new Error('Select at least 1 other member for a Group Forum.');
   }
 
-  const ref = doc(collection(db, 'groupForums'));
-  const senderName = clampDisplayName(creator.displayName);
-  const payload = {
-    ownerId: creator.uid,
-    name,
-    topic,
-    memberIds,
-    chatTheme: 'default' as ChatThemeId,
-    lastMessage: `${senderName} created ${name}`.slice(0, SOCIAL_LIMITS.lastMessageMax),
-    lastSenderId: creator.uid,
-    lastSenderName: senderName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await setDoc(ref, payload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `groupForums/${ref.id}`);
-  }
-
-  const now = Date.now();
-  return {
-    id: ref.id,
-    ownerId: creator.uid,
-    name,
-    topic,
-    memberIds,
-    chatTheme: 'default',
-    lastMessage: payload.lastMessage,
-    lastSenderId: creator.uid,
-    lastSenderName: senderName,
-    createdAtMs: now,
-    updatedAtMs: now,
-  };
+  const data = await apiFetch<{ forum: GroupForum }>('/api/db/social/forums', {
+    method: 'POST',
+    body: JSON.stringify({
+      name,
+      topic,
+      memberIds,
+      creatorName: clampDisplayName(creator.displayName),
+    }),
+  });
+  return data.forum;
 }
 
 export function subscribeGroupForumMessages(
   forumId: string,
   onMessages: (messages: GroupForumMessage[]) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, 'groupForums', forumId, 'messages'),
-    orderBy('createdAt', 'asc'),
-    limit(120)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onMessages(snap.docs.map((d) => mapGroupForumMessage(d.id, d.data() as Record<string, unknown>)));
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, `groupForums/${forumId}/messages`);
+  if (!forumId) {
+    onMessages([]);
+    return () => {};
+  }
+  let cancelled = false;
+  const load = async () => {
+    try {
+      const data = await apiFetch<{ messages: GroupForumMessage[] }>(
+        `/api/db/social/forums/${encodeURIComponent(forumId)}/messages`
+      );
+      if (!cancelled) onMessages(data.messages || []);
+    } catch {
+      // Ignore transient errors
     }
-  );
+  };
+  void load();
+  const unsub = subscribeDbTopic([`forum:${forumId}`, 'social:forums'], () => void load(), {
+    onReconnect: () => void load(),
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 export async function sendGroupForumMessage(
@@ -2291,64 +1739,38 @@ export async function sendGroupForumMessage(
   }
 
   const senderName = clampDisplayName(sender.displayName);
-  const msgRef = doc(collection(db, 'groupForums', forum.id, 'messages'));
-  const forumRef = doc(db, 'groupForums', forum.id);
-
-  const msgPayload: Record<string, unknown> = {
-    ownerId: sender.uid,
-    senderName,
-    senderPhotoUrl: safePublicPhoto(sender.photoUrl),
-    senderPreset: (sender.avatarPreset || 'sky').slice(0, 30),
-    text,
-    mediaType,
-    mediaUrl,
-    createdAt: serverTimestamp(),
-  };
-  if (mediaType === 'file') {
-    if (fileMeta?.fileName) {
-      msgPayload.fileName = fileMeta.fileName.trim().slice(0, SOCIAL_LIMITS.fileNameMax);
-    }
-    if (
-      typeof fileMeta?.fileSize === 'number' &&
-      Number.isFinite(fileMeta.fileSize) &&
-      fileMeta.fileSize >= 0
-    ) {
-      msgPayload.fileSize = Math.round(fileMeta.fileSize);
-    }
-  }
-
-  const rawLastLabel =
-    mediaType === 'file' && !text && fileMeta?.fileName
-      ? `Sent file: ${fileMeta.fileName}`
-      : truncateForLastMessage(text, mediaType);
-  const lastMessage = `${senderName}: ${rawLastLabel}`.slice(0, SOCIAL_LIMITS.lastMessageMax);
-
-  const batch = writeBatch(db);
-  batch.set(msgRef, msgPayload);
-  batch.update(forumRef, {
-    lastMessage,
-    lastSenderId: sender.uid,
-    lastSenderName: senderName,
-    updatedAt: serverTimestamp(),
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forum.id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      senderName,
+      senderPhotoUrl: safePublicPhoto(sender.photoUrl),
+      senderPreset: (sender.avatarPreset || 'sky').slice(0, 30),
+      text,
+      mediaType,
+      mediaUrl,
+      fileName:
+        mediaType === 'file' && fileMeta?.fileName
+          ? fileMeta.fileName.trim().slice(0, SOCIAL_LIMITS.fileNameMax)
+          : undefined,
+      fileSize:
+        mediaType === 'file' && typeof fileMeta?.fileSize === 'number'
+          ? Math.round(fileMeta.fileSize)
+          : undefined,
+    }),
   });
 
-  try {
-    await batch.commit();
-    const recipientUids = forum.memberIds.filter((id) => id && id !== sender.uid);
-    if (recipientUids.length > 0) {
-      void notifyCircleMessagePush({
-        recipientUids,
-        kind: 'forum',
-        senderName,
-        previewText: text,
-        mediaType,
-        fileName: fileMeta?.fileName,
-        forumId: forum.id,
-        forumName: forum.name,
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `groupForums/${forum.id}/messages/${msgRef.id}`);
+  const recipientUids = forum.memberIds.filter((id) => id && id !== sender.uid);
+  if (recipientUids.length > 0) {
+    void notifyCircleMessagePush({
+      recipientUids,
+      kind: 'forum',
+      senderName,
+      previewText: text,
+      mediaType,
+      fileName: fileMeta?.fileName,
+      forumId: forum.id,
+      forumName: forum.name,
+    });
   }
 }
 
@@ -2361,134 +1783,59 @@ export async function editGroupForumMessage(
   if (!nextText && message.mediaType === 'none') {
     throw new Error('Edited message cannot be empty.');
   }
-  const path = `groupForums/${forum.id}/messages/${message.id}`;
-  try {
-    await updateDoc(doc(db, 'groupForums', forum.id, 'messages', message.id), {
-      text: nextText,
-      isEdited: true,
-      editedAtMs: Date.now(),
-    });
-    const latestSnap = await getDocs(
-      query(
-        collection(db, 'groupForums', forum.id, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      )
-    );
-    const latestDoc = latestSnap.docs[0];
-    const baseSync = buildChatThreadSyncOnEdit({
-      editedMessageId: message.id,
-      editedMediaType: message.mediaType,
-      nextText,
-      latestMessageId: latestDoc?.id,
-      pinnedMessageId: forum.pinnedMessageId,
-    });
-    const forumPatch: Record<string, unknown> = {};
-    if (baseSync.lastMessage !== undefined) {
-      forumPatch.lastMessage = `${message.senderName}: ${baseSync.lastMessage}`.slice(
-        0,
-        SOCIAL_LIMITS.lastMessageMax
-      );
+  await apiFetch(
+    `/api/db/social/forums/${encodeURIComponent(forum.id)}/messages/${encodeURIComponent(message.id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ text: nextText }),
     }
-    if (baseSync.pinnedMessageText !== undefined) {
-      forumPatch.pinnedMessageText = `${message.senderName}: ${baseSync.pinnedMessageText}`.slice(
-        0,
-        SOCIAL_LIMITS.lastMessageMax
-      );
-    }
-    if (Object.keys(forumPatch).length > 0) {
-      await updateDoc(doc(db, 'groupForums', forum.id), forumPatch);
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  );
 }
 
 export async function deleteGroupForumMessage(
   forum: GroupForum,
   messageId: string
 ): Promise<void> {
-  const path = `groupForums/${forum.id}/messages/${messageId}`;
-  try {
-    await deleteDoc(doc(db, 'groupForums', forum.id, 'messages', messageId));
-    const latestSnap = await getDocs(
-      query(
-        collection(db, 'groupForums', forum.id, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      )
-    );
-    const latestDoc = latestSnap.docs[0];
-    const remainingLatest = latestDoc
-      ? mapGroupForumMessage(latestDoc.id, latestDoc.data() as Record<string, unknown>)
-      : null;
-    const parentPatch = buildChatThreadSyncOnDelete({
-      deletedMessageId: messageId,
-      pinnedMessageId: forum.pinnedMessageId,
-      remainingLatest: remainingLatest
-        ? {
-            text: remainingLatest.text,
-            mediaType: remainingLatest.mediaType,
-            ownerId: remainingLatest.ownerId,
-            senderName: remainingLatest.senderName,
-          }
-        : null,
-    });
-    if (remainingLatest && parentPatch.lastMessage) {
-      parentPatch.lastMessage = `${remainingLatest.senderName}: ${parentPatch.lastMessage}`.slice(
-        0,
-        SOCIAL_LIMITS.lastMessageMax
-      );
-    }
-    await updateDoc(doc(db, 'groupForums', forum.id), parentPatch);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiFetch(
+    `/api/db/social/forums/${encodeURIComponent(forum.id)}/messages/${encodeURIComponent(messageId)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export async function updateGroupForumTheme(forumId: string, theme: ChatThemeId): Promise<void> {
-  const path = `groupForums/${forumId}`;
-  try {
-    await updateDoc(doc(db, 'groupForums', forumId), {
-      chatTheme: sanitizeChatTheme(theme),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forumId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ chatTheme: sanitizeChatTheme(theme) }),
+  });
 }
 
 export async function pinGroupForumMessage(
   forumId: string,
   msg: GroupForumMessage | null
 ): Promise<void> {
-  const path = `groupForums/${forumId}`;
-  try {
-    if (!msg) {
-      await updateDoc(doc(db, 'groupForums', forumId), {
-        pinnedMessageId: '',
-        pinnedMessageText: '',
-        pinnedMessageMediaType: 'none',
-        pinnedMessageSenderId: '',
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    }
-    const preview =
-      msg.text.trim() ||
-      (msg.mediaType === 'file' && msg.fileName
-        ? msg.fileName
-        : truncateForLastMessage('', msg.mediaType));
-    await updateDoc(doc(db, 'groupForums', forumId), {
-      pinnedMessageId: msg.id.slice(0, 128),
-      pinnedMessageText: `${msg.senderName}: ${preview}`.slice(0, SOCIAL_LIMITS.lastMessageMax),
-      pinnedMessageMediaType: msg.mediaType,
-      pinnedMessageSenderId: msg.ownerId.slice(0, 128),
-      updatedAt: serverTimestamp(),
+  if (!msg) {
+    await apiFetch(`/api/db/social/forums/${encodeURIComponent(forumId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pinMessage: { id: null } }),
     });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    return;
   }
+  const preview =
+    msg.text.trim() ||
+    (msg.mediaType === 'file' && msg.fileName
+      ? msg.fileName
+      : truncateForLastMessage('', msg.mediaType));
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forumId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      pinMessage: {
+        id: msg.id.slice(0, 128),
+        text: `${msg.senderName}: ${preview}`.slice(0, SOCIAL_LIMITS.lastMessageMax),
+        mediaType: msg.mediaType,
+        senderId: msg.ownerId.slice(0, 128),
+      },
+    }),
+  });
 }
 
 export async function updateGroupForumDetails(
@@ -2500,16 +1847,10 @@ export async function updateGroupForumDetails(
     throw new Error('Group Forum name cannot be empty.');
   }
   const topic = (patch.topic || '').trim().slice(0, GROUP_FORUM_LIMITS.topicMax);
-  const path = `groupForums/${forumId}`;
-  try {
-    await updateDoc(doc(db, 'groupForums', forumId), {
-      name,
-      topic,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forumId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name, topic }),
+  });
 }
 
 export async function updateGroupForumMembers(
@@ -2520,15 +1861,10 @@ export async function updateGroupForumMembers(
   if (normalized.length < GROUP_FORUM_LIMITS.minMembers) {
     throw new Error('A Group Forum needs at least 2 members.');
   }
-  const path = `groupForums/${forum.id}`;
-  try {
-    await updateDoc(doc(db, 'groupForums', forum.id), {
-      memberIds: normalized,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forum.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ memberIds: normalized }),
+  });
 }
 
 export async function leaveGroupForum(forum: GroupForum, myUid: string): Promise<void> {
@@ -2539,23 +1875,14 @@ export async function leaveGroupForum(forum: GroupForum, myUid: string): Promise
   if (remaining.length < GROUP_FORUM_LIMITS.minMembers) {
     throw new Error('At least 2 members must remain in a Group Forum.');
   }
-  const path = `groupForums/${forum.id}`;
-  try {
-    await updateDoc(doc(db, 'groupForums', forum.id), {
-      memberIds: remaining,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forum.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ leaveSelf: true }),
+  });
 }
 
 export async function deleteGroupForum(forumId: string): Promise<void> {
-  const path = `groupForums/${forumId}`;
-  try {
-    await deleteDoc(doc(db, 'groupForums', forumId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await apiFetch(`/api/db/social/forums/${encodeURIComponent(forumId)}`, {
+    method: 'DELETE',
+  });
 }
-

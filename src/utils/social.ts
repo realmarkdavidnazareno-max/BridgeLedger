@@ -77,11 +77,11 @@ export const SOCIAL_LIMITS = {
 } as const;
 
 const USERNAME_SANITIZE_RE = /[^a-z0-9._-]+/g;
-const LOCAL_IMAGE_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/;
-const LOCAL_VIDEO_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9_-]+\.(mp4|webm|mov|m4v|3gp|mkv)$/;
-const LOCAL_AUDIO_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9_-]+\.(mp3|m4a|wav|ogg|aac|flac)$/;
-const LOCAL_FILE_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9_-]+\.(pdf|txt|csv|doc|docx|xls|xlsx|ppt|pptx|zip)$/;
-const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const LOCAL_IMAGE_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp|gif)$/i;
+const LOCAL_VIDEO_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v|3gp|mkv)$/i;
+const LOCAL_AUDIO_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9._-]+\.(mp3|m4a|wav|ogg|aac|flac)$/i;
+const LOCAL_FILE_MEDIA_RE = /^\/api\/social\/media\/[a-zA-Z0-9._-]+\.(pdf|txt|csv|doc|docx|xls|xlsx|ppt|pptx|zip)$/i;
+const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
 export function orderConversationParticipants(uidA: string, uidB: string): [string, string] {
   const a = uidA.trim();

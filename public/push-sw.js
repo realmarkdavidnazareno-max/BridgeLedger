@@ -53,8 +53,8 @@ self.addEventListener('push', (event) => {
       (client) => client.focused && client.visibilityState === 'visible'
     );
 
-    // When user already has the app actively open on screen, let in-app real-time banners/thread handle non-test alerts
-    // so we don't duplicate an OS pop-up on top of the active chat; always show OS pop-up when closed/backgrounded.
+    // When user already has the app actively open on screen, let native in-app banners handle alerts
+    // so Chrome popups never cover the active screen; always show OS push notification when backgrounded/closed.
     if (hasFocusedVisibleClient && payload.kind !== 'test') {
       return;
     }
@@ -66,6 +66,7 @@ self.addEventListener('push', (event) => {
       tag: payload.tag,
       renotify: true,
       vibrate: [140, 70, 140],
+      actions: [{ action: 'open', title: 'Open BudgetLedger' }],
       data: {
         url: payload.url,
       },

@@ -85,6 +85,8 @@ import {
   type ConnectionsModalTab,
 } from './CommunityFollowersModal';
 import type { SocialReportTarget } from './CommunityReportModal';
+import { VerifiedBadge } from './VerifiedBadge';
+import type { VerifiedBadge as VerifiedBadgeRecord } from '../types';
 
 type WallSubSection = 'wall' | 'photos' | 'videos' | 'reels' | 'archive' | 'about';
 
@@ -97,6 +99,7 @@ interface CommunityProfileWallProps {
   allProfiles?: SocialProfile[];
   followingIds: Set<string>;
   followerIds: Set<string>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   followBusy: boolean;
   followBusyUid?: string | null;
   focusPostId?: string | null;
@@ -163,6 +166,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
   allProfiles = [],
   followingIds,
   followerIds,
+  verifiedBadges,
   followBusy,
   followBusyUid = null,
   focusPostId = null,
@@ -768,9 +772,9 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
             className="pointer-events-none absolute inset-x-0 top-0 h-[370px] sm:h-[395px] overflow-hidden"
             style={{
               maskImage:
-                'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.85) 38%, rgba(0,0,0,0.24) 70%, rgba(0,0,0,0) 96%)',
+                'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 34%, rgba(0,0,0,0.18) 66%, rgba(0,0,0,0) 94%)',
               WebkitMaskImage:
-                'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.85) 38%, rgba(0,0,0,0.24) 70%, rgba(0,0,0,0) 96%)',
+                'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 34%, rgba(0,0,0,0.18) 66%, rgba(0,0,0,0) 94%)',
             }}
           >
             {safeCover ? (
@@ -782,7 +786,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
             ) : (
               <EditorialCoverPattern stampText={corridorStamp} />
             )}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-white/45 to-white/85 dark:from-black/40 dark:via-slate-950/45 dark:to-slate-950/85" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-white/65 to-white/95 dark:from-black/45 dark:via-slate-950/65 dark:to-slate-950/95" />
           </div>
         )}
 
@@ -961,11 +965,20 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
           </div>
 
           {/* Compact Name & Handle */}
-          <div className="mt-2.5 space-y-0.5 max-w-md">
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words">
-              {profile.displayName}
+          <div
+            className={`mt-2.5 space-y-0.5 max-w-md ${
+              isTransparent
+                ? 'rounded-2xl bg-white/75 dark:bg-slate-950/72 backdrop-blur-md border border-white/70 dark:border-white/10 px-4 py-2 shadow-sm'
+                : ''
+            }`}
+          >
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words inline-flex flex-wrap items-center justify-center gap-1.5">
+              <span>{profile.displayName}</span>
+              {verifiedBadges?.has(profile.uid) && (
+                <VerifiedBadge badge={verifiedBadges.get(profile.uid)} size="md" />
+              )}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-300/90">
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-200/95">
               {profile.username ? `@${profile.username}` : 'Member'}
               {locationLabel && (
                 <>
@@ -976,7 +989,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
               {isFriend && !isMe && (
                 <>
                   <span aria-hidden="true"> · </span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
                     Friends
                   </span>
                 </>
@@ -986,7 +999,13 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
 
           {/* Compact TikTok Inline Stat Counters */}
           {isMe ? (
-            <div className="mt-3 flex items-center justify-center gap-5 sm:gap-7">
+            <div
+              className={`mt-2.5 flex items-center justify-center gap-5 sm:gap-7 ${
+                isTransparent
+                  ? 'rounded-2xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-md border border-white/70 dark:border-white/10 px-4 py-2 shadow-xs'
+                  : ''
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setSection('wall')}
@@ -995,11 +1014,11 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                 <p className="text-sm sm:text-base font-bold font-mono-num text-slate-900 dark:text-white leading-none">
                   {formatCompactSocialCount(wallPosts.length)}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-300/80 mt-1">
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1">
                   Notes
                 </p>
               </button>
-              <span aria-hidden="true" className="h-5 w-px bg-slate-300/60 dark:bg-white/15" />
+              <span aria-hidden="true" className="h-5 w-px bg-slate-300/80 dark:bg-white/20" />
               <button
                 type="button"
                 onClick={() => setConnectionsModalTab('friends')}
@@ -1008,11 +1027,11 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                 <p className="text-sm sm:text-base font-bold font-mono-num text-slate-900 dark:text-white leading-none">
                   {formatCompactSocialCount(friendCount)}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-300/80 mt-1">
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1">
                   Friends
                 </p>
               </button>
-              <span aria-hidden="true" className="h-5 w-px bg-slate-300/60 dark:bg-white/15" />
+              <span aria-hidden="true" className="h-5 w-px bg-slate-300/80 dark:bg-white/20" />
               <button
                 type="button"
                 onClick={() => setConnectionsModalTab('followers')}
@@ -1021,11 +1040,11 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                 <p className="text-sm sm:text-base font-bold font-mono-num text-amber-600 dark:text-amber-400 leading-none">
                   {formatCompactSocialCount(followerIds.size)}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-300/80 mt-1">
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1">
                   Followers
                 </p>
               </button>
-              <span aria-hidden="true" className="h-5 w-px bg-slate-300/60 dark:bg-white/15" />
+              <span aria-hidden="true" className="h-5 w-px bg-slate-300/80 dark:bg-white/20" />
               <button
                 type="button"
                 onClick={() => setConnectionsModalTab('following')}
@@ -1034,14 +1053,20 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                 <p className="text-sm sm:text-base font-bold font-mono-num text-slate-900 dark:text-white leading-none">
                   {formatCompactSocialCount(followingIds.size)}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-300/80 mt-1">
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1">
                   Following
                 </p>
               </button>
             </div>
           ) : (
-            <div data-testid="preview-profile-stats" className="mt-3 space-y-2">
-              <div className="flex items-center justify-center gap-4 sm:gap-7">
+            <div data-testid="preview-profile-stats" className="mt-2.5 space-y-2">
+              <div
+                className={`flex items-center justify-center gap-4 sm:gap-7 ${
+                  isTransparent
+                    ? 'rounded-2xl bg-white/75 dark:bg-slate-950/70 backdrop-blur-md border border-white/70 dark:border-white/10 px-4 py-2 shadow-xs'
+                    : ''
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setConnectionsModalTab('friends')}
@@ -1266,7 +1291,13 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
 
           {/* Concise Centered Bio */}
           {profile.bio && (
-            <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-md leading-relaxed whitespace-pre-wrap">
+            <p
+              className={`mt-2.5 text-xs sm:text-sm max-w-md leading-relaxed whitespace-pre-wrap ${
+                isTransparent
+                  ? 'rounded-xl bg-white/70 dark:bg-slate-950/65 backdrop-blur-sm px-3.5 py-1.5 text-slate-700 dark:text-slate-200 font-medium shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
               {profile.bio}
             </p>
           )}
@@ -1431,6 +1462,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                     value={caption}
                     onChange={setCaption}
                     allProfiles={allProfiles}
+                    verifiedBadges={verifiedBadges}
                     myUid={myProfile.uid}
                     followingIds={followingIds}
                     followerIds={followerIds}
@@ -1904,6 +1936,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                           allProfiles={allProfiles}
                           followingIds={followingIds}
                           followerIds={followerIds}
+                          verifiedBadges={verifiedBadges}
                           highlighted={focusPostId === post.id}
                           autoOpenComments={focusPostId === post.id && focusExpandComments}
                           transparentSurface={isTransparent}
@@ -2029,6 +2062,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
                       allProfiles={allProfiles}
                       followingIds={followingIds}
                       followerIds={followerIds}
+                      verifiedBadges={verifiedBadges}
                       highlighted={focusPostId === post.id}
                       autoOpenComments={focusPostId === post.id && focusExpandComments}
                       transparentSurface={isTransparent}
@@ -2283,7 +2317,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
           if (target === 'avatar') void handleUploadProfilePhoto(file, 'avatar');
           else if (target === 'cover') void handleUploadProfilePhoto(file, 'cover');
           else if (target === 'wall-post') {
-            if (file.name.startsWith('layout-')) {
+            if (file.type.startsWith('video/') || file.name.startsWith('layout-')) {
               void handlePostMediaPick(file);
             } else {
               void handlePostPhotosPick([file]);
@@ -2318,6 +2352,7 @@ export const CommunityProfileWall: React.FC<CommunityProfileWallProps> = ({
         myFollowingIds={followingIds}
         myFollowerIds={followerIds}
         allProfiles={allProfiles}
+        verifiedBadges={verifiedBadges}
         preloadedGraph={
           isMe
             ? { followingIds, followerIds }

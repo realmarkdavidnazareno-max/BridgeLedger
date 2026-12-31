@@ -85,7 +85,7 @@ for (const rel of directTargets) {
   removeTarget(path.join(NM, rel));
 }
 
-// 3. Remove unused @firebase/* subpackages (app only uses app, auth, firestore)
+// 3. Remove unused @firebase/* subpackages (app uses app, auth, firestore, storage)
 const unusedFirebasePkgs = [
   'ai',
   'analytics',
@@ -118,9 +118,7 @@ const unusedFirebasePkgs = [
   'remote-config',
   'remote-config-compat',
   'remote-config-types',
-  'storage',
   'storage-compat',
-  'storage-types',
 ];
 for (const pkg of unusedFirebasePkgs) {
   removeTarget(path.join(NM, '@firebase', pkg));

@@ -1,4 +1,8 @@
 import type { JournalEntry, JournalMood, PersonalTodo, PlannerItem, TaskItem } from '../types';
+import { isSafeMediaUrl } from './social';
+
+export const MAX_JOURNAL_PHOTOS = 6;
+export const MAX_CUSTOM_MOOD_LENGTH = 40;
 
 export const JOURNAL_MOOD_META: Record<
   JournalMood,
@@ -29,7 +33,28 @@ export const JOURNAL_MOOD_META: Record<
     colorClass: 'text-rose-600 dark:text-rose-400',
     dotClass: 'bg-rose-500',
   },
+  other: {
+    label: 'Other',
+    colorClass: 'text-purple-600 dark:text-purple-400',
+    dotClass: 'bg-purple-500',
+  },
 };
+
+export function sanitizeCustomMood(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, MAX_CUSTOM_MOOD_LENGTH);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function getJournalMoodDisplay(
+  entry: Pick<JournalEntry, 'mood' | 'customMood'>
+): string {
+  if (entry.mood === 'other') {
+    const custom = sanitizeCustomMood(entry.customMood);
+    if (custom) return custom;
+  }
+  return JOURNAL_MOOD_META[entry.mood]?.label ?? 'Good';
+}
 
 export const REFLECTION_PROMPTS: string[] = [
   'What went well for me today?',
@@ -139,6 +164,7 @@ export function filterAndSortJournal(
         e.title.toLowerCase().includes(q) ||
         e.content.toLowerCase().includes(q) ||
         (e.gratitude ?? '').toLowerCase().includes(q) ||
+        (e.customMood ?? '').toLowerCase().includes(q) ||
         e.date.includes(q)
       );
     })
@@ -203,4 +229,74 @@ export function formatRelativeUpdateTime(iso?: string, nowMs = Date.now()): stri
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h ago`;
   return new Date(parsed).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export interface SanitizedJournalMedia {
+  mediaType: 'none' | 'image' | 'video';
+  mediaUrl: string;
+  mediaUrls?: string[];
+}
+
+export function getJournalEntryPhotos(
+  entry: Pick<JournalEntry, 'mediaType' | 'mediaUrl' | 'mediaUrls'>
+): string[] {
+  if (entry.mediaType === 'video') return [];
+  if (Array.isArray(entry.mediaUrls) && entry.mediaUrls.length > 0) {
+    const clean = entry.mediaUrls
+      .filter((u): u is string => typeof u === 'string' && isSafeMediaUrl(u.trim(), 'image'))
+      .map((u) => u.trim())
+      .slice(0, MAX_JOURNAL_PHOTOS);
+    if (clean.length > 0) return clean;
+  }
+  if (
+    entry.mediaType === 'image' &&
+    typeof entry.mediaUrl === 'string' &&
+    isSafeMediaUrl(entry.mediaUrl.trim(), 'image')
+  ) {
+    return [entry.mediaUrl.trim()];
+  }
+  return [];
+}
+
+export function sanitizeJournalMedia(
+  entry: Pick<JournalEntry, 'mediaType' | 'mediaUrl' | 'mediaUrls'>
+): SanitizedJournalMedia {
+  if (entry.mediaType === 'video') {
+    const cleanVideo = typeof entry.mediaUrl === 'string' ? entry.mediaUrl.trim() : '';
+    if (cleanVideo && isSafeMediaUrl(cleanVideo, 'video')) {
+      return { mediaType: 'video', mediaUrl: cleanVideo };
+    }
+    return { mediaType: 'none', mediaUrl: '' };
+  }
+  const photos = getJournalEntryPhotos(entry);
+  if (photos.length > 0) {
+    return {
+      mediaType: 'image',
+      mediaUrl: photos[0],
+      ...(photos.length > 1 ? { mediaUrls: photos } : {}),
+    };
+  }
+  return { mediaType: 'none', mediaUrl: '' };
+}
+
+export function canSaveJournalEntry(params: {
+  title: string;
+  content: string;
+  mediaType?: 'none' | 'image' | 'video';
+  mediaUrl?: string;
+  mediaUrls?: string[];
+}): boolean {
+  if (params.title.trim().length > 0) return true;
+  if (params.content.trim().length > 0) return true;
+  return sanitizeJournalMedia(params).mediaType !== 'none';
+}
+
+export function getJournalEntryMediaLabel(
+  entry: Pick<JournalEntry, 'mediaType' | 'mediaUrl' | 'mediaUrls'>
+): string | null {
+  const sanitized = sanitizeJournalMedia(entry);
+  if (sanitized.mediaType === 'video') return 'Video';
+  const count = sanitized.mediaUrls?.length ?? (sanitized.mediaType === 'image' ? 1 : 0);
+  if (count <= 0) return null;
+  return count === 1 ? '1 photo' : `${count} photos`;
 }

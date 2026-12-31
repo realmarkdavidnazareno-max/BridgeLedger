@@ -134,8 +134,7 @@ export const UsernamePasswordSetupModal: React.FC<UsernamePasswordSetupModalProp
                 Create Your Username &amp; Password
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mt-1">
-                Required to keep your account accessible alongside{' '}
-                {provider === 'google' ? 'Google Sign-In' : 'your existing login'}—even when
+                Required to keep your account accessible alongside your existing login—even when
                 you&apos;re offline. All your balances, goals, and notes stay untouched.
               </p>
             </div>
@@ -155,8 +154,7 @@ export const UsernamePasswordSetupModal: React.FC<UsernamePasswordSetupModalProp
                 {profile.displayName || 'Your Account'}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {profile.email ||
-                  (provider === 'google' ? 'Linked Google account' : profile.phoneNumber || 'Existing account')}
+                {profile.email || profile.phoneNumber || 'Existing account'}
               </p>
             </div>
           </div>
@@ -275,8 +273,8 @@ export const UsernamePasswordSetupModal: React.FC<UsernamePasswordSetupModalProp
           </button>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
-            Stored only on this device as a salted hash. Use it anytime you want to sign in without
-            Google or without internet.
+            Stored only on this device as a salted hash. Use it anytime you want to sign in
+            offline without server connection.
           </p>
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-center pb-[env(safe-area-inset-bottom)]">

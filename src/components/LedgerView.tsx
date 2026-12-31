@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Download,
+  FileSpreadsheet,
+  FileText,
+  History,
   Pencil,
   Plus,
   Search,
+  Sheet,
   SlidersHorizontal,
   Trash2,
   X,
@@ -18,28 +21,42 @@ import {
   formatCurrency,
   formatMonthLabel,
   ntdToPhp,
-  transactionsToCsv,
 } from '../utils/finance';
+import {
+  exportBankStatementPdf,
+  exportExcelWorkbook,
+  exportGoogleSheetsCsv,
+} from '../utils/statementExport';
 import { CategoryIconBadge, CurrencyFlagBadge } from './Logos';
 
 interface LedgerViewProps {
   transactions: Transaction[];
   activeMonth: string;
   exchangeRate: number;
+  openingNtdBalance?: number;
+  openingPhpVaultBalance?: number;
+  accountHolderName?: string;
   onAddTransaction: (tx: Omit<Transaction, 'id'>) => void;
   onUpdateTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
   onOpenBudgetModal: () => void;
+  onOpenHistory?: () => void;
+  onToast?: (message: string) => void;
 }
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
   transactions,
   activeMonth,
   exchangeRate,
+  openingNtdBalance = 0,
+  openingPhpVaultBalance = 0,
+  accountHolderName,
   onAddTransaction,
   onUpdateTransaction,
   onDeleteTransaction,
   onOpenBudgetModal,
+  onOpenHistory,
+  onToast,
 }) => {
   const [search, setSearch] = useState('');
   const [currencyFilter, setCurrencyFilter] = useState<'ALL' | Currency>('ALL');
@@ -182,15 +199,31 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     resetForm();
   };
 
-  const handleExportCsv = () => {
-    const csv = transactionsToCsv(filtered);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `bridgeledger-${activeMonth}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const statementOptions = useMemo(
+    () => ({
+      transactions: filtered,
+      periodLabel: formatMonthLabel(activeMonth),
+      exchangeRate,
+      openingNtdBalance,
+      openingPhpVaultBalance,
+      accountHolderName,
+    }),
+    [filtered, activeMonth, exchangeRate, openingNtdBalance, openingPhpVaultBalance, accountHolderName]
+  );
+
+  const handleExportPdf = () => {
+    const file = exportBankStatementPdf(statementOptions, `budgetledger-statement-${activeMonth}`);
+    onToast?.(`Downloaded bank statement: ${file}`);
+  };
+
+  const handleExportExcel = () => {
+    const file = exportExcelWorkbook(statementOptions, `budgetledger-${activeMonth}`);
+    onToast?.(`Downloaded Excel workbook: ${file}`);
+  };
+
+  const handleExportSheets = () => {
+    const file = exportGoogleSheetsCsv(statementOptions, `budgetledger-sheets-${activeMonth}`);
+    onToast?.(`Downloaded Google Sheets CSV: ${file}`);
   };
 
   return (
@@ -261,6 +294,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto xl:justify-end xl:shrink-0">
+          {onOpenHistory && (
+            <button
+              type="button"
+              data-tour="ledger-history"
+              onClick={onOpenHistory}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              History
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenBudgetModal}
@@ -271,15 +315,37 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={filtered.length === 0}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+            onClick={handleExportPdf}
+            aria-label="Export PDF bank statement"
+            title="Download bank-statement PDF"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            CSV
+            <FileText className="w-3.5 h-3.5 text-rose-500" />
+            <span>PDF Statement</span>
           </button>
           <button
             type="button"
+            onClick={handleExportExcel}
+            aria-label="Download Excel workbook (.xlsx)"
+            title="Download Excel (.xlsx) workbook"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportSheets}
+            aria-label="Download for Google Sheets (.csv)"
+            title="Download Google Sheets ready file (.csv)"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-sky-500/10 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Sheet className="w-3.5 h-3.5 text-sky-500" />
+            <span>Google Sheets</span>
+          </button>
+          <button
+            type="button"
+            data-tour="ledger-add"
             onClick={openNewForm}
             className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
           >

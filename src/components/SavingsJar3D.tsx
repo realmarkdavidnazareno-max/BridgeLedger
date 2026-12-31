@@ -18,13 +18,16 @@ import {
   pickJarBillPaletteValues,
 } from '../utils/currencyDetails';
 import { getBanknoteImageUrl } from '../lib/banknoteAssets';
-import type { Currency } from '../types';
+import type { Currency, GoalVisualStyle } from '../types';
+import { sanitizeGoalVisualStyle } from '../utils/goalVisual';
 
 interface SavingsJar3DProps {
   /** Normalized progress from 0 to 1 */
   fillRatio: number;
   /** Region determines currency banknotes, charm tag, and lighting accent */
   region: 'PH' | 'TW';
+  /** Curated 3D style preset for the savings jar */
+  visualStyle?: GoalVisualStyle;
   /** Dark or light surface polarity for etching, stand, & lighting balance */
   isDark: boolean;
   /** Optional saved balance used to reflect real banknote colors inside the jar */
@@ -119,8 +122,11 @@ function createContactShadowTexture(isDark: boolean): THREE.CanvasTexture {
   return tex;
 }
 
-/** Procedural brushed walnut / obsidian wood-grain stand texture */
-function createWoodGrainTexture(isDark: boolean): THREE.CanvasTexture {
+/** Procedural brushed walnut / slate / obsidian / rose-ceramic stand texture */
+function createWoodGrainTexture(
+  isDark: boolean,
+  visualStyle: GoalVisualStyle = 'classic'
+): THREE.CanvasTexture {
   const w = 512;
   const h = 128;
   const canvas = document.createElement('canvas');
@@ -128,28 +134,51 @@ function createWoodGrainTexture(isDark: boolean): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isDark ? '#2a1f18' : '#6c4932';
-    ctx.fillRect(0, 0, w, h);
-    for (let y = 0; y < h; y += 2) {
-      const wave = Math.sin(y * 0.24) * 14;
-      ctx.fillStyle =
-        y % 4 === 0
-          ? isDark
-            ? 'rgba(16,10,7,0.45)'
-            : 'rgba(58,34,19,0.28)'
-          : isDark
-            ? 'rgba(120,82,52,0.22)'
-            : 'rgba(168,120,78,0.25)';
-      ctx.fillRect(0, y + (wave % 2), w, 1.5);
-    }
-    // Fine vertical sheen streaks
-    for (let x = 0; x < w; x += 28) {
-      const g = ctx.createLinearGradient(x, 0, x + 22, 0);
-      g.addColorStop(0, 'rgba(255,225,185,0)');
-      g.addColorStop(0.5, isDark ? 'rgba(255,215,170,0.06)' : 'rgba(255,235,205,0.12)');
-      g.addColorStop(1, 'rgba(255,225,185,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x, 0, 22, h);
+    if (visualStyle === 'modern') {
+      ctx.fillStyle = isDark ? '#334155' : '#64748b';
+      ctx.fillRect(0, 0, w, h);
+      for (let x = 0; x < w; x += 4) {
+        ctx.fillStyle = x % 8 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.12)';
+        ctx.fillRect(x, 0, 2, h);
+      }
+    } else if (visualStyle === 'luxe') {
+      ctx.fillStyle = '#181411';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 3) {
+        ctx.fillStyle = y % 9 === 0 ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)';
+        ctx.fillRect(0, y, w, 1.5);
+      }
+    } else if (visualStyle === 'pastel') {
+      ctx.fillStyle = isDark ? '#e6d5ce' : '#f3e5df';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 6) {
+        ctx.fillStyle = 'rgba(232,162,152,0.18)';
+        ctx.fillRect(0, y, w, 1.5);
+      }
+    } else {
+      ctx.fillStyle = isDark ? '#2a1f18' : '#6c4932';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 2) {
+        const wave = Math.sin(y * 0.24) * 14;
+        ctx.fillStyle =
+          y % 4 === 0
+            ? isDark
+              ? 'rgba(16,10,7,0.45)'
+              : 'rgba(58,34,19,0.28)'
+            : isDark
+              ? 'rgba(120,82,52,0.22)'
+              : 'rgba(168,120,78,0.25)';
+        ctx.fillRect(0, y + (wave % 2), w, 1.5);
+      }
+      // Fine vertical sheen streaks
+      for (let x = 0; x < w; x += 28) {
+        const g = ctx.createLinearGradient(x, 0, x + 22, 0);
+        g.addColorStop(0, 'rgba(255,225,185,0)');
+        g.addColorStop(0.5, isDark ? 'rgba(255,215,170,0.06)' : 'rgba(255,235,205,0.12)');
+        g.addColorStop(1, 'rgba(255,225,185,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x, 0, 22, h);
+      }
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -482,6 +511,7 @@ function createLidKnurlTexture(): THREE.CanvasTexture {
 export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
   fillRatio,
   region,
+  visualStyle,
   isDark,
   balanceAmount = 0,
   depositPulse,
@@ -490,11 +520,13 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
   size = 'hero',
   className = '',
 }) => {
+  const safeStyle = sanitizeGoalVisualStyle(visualStyle);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
   const targetFillRef = useRef(Math.max(0, Math.min(1, fillRatio)));
   const regionRef = useRef(region);
+  const styleRef = useRef<GoalVisualStyle>(safeStyle);
   const isDarkRef = useRef(isDark);
   const balanceRef = useRef(balanceAmount);
   const lastPulseKeyRef = useRef<number>(depositPulse?.key ?? 0);
@@ -515,9 +547,10 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
     billPaletteDirtyRef.current = true;
   }
 
-  if (regionRef.current !== region || isDarkRef.current !== isDark) {
+  if (regionRef.current !== region || isDarkRef.current !== isDark || styleRef.current !== safeStyle) {
     regionRef.current = region;
     isDarkRef.current = isDark;
+    styleRef.current = safeStyle;
     appearanceDirtyRef.current = true;
     billPaletteDirtyRef.current = true;
   }
@@ -649,8 +682,8 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
     shadowPlane.position.y = 0.002;
     jarGroup.add(shadowPlane);
 
-    // 2. Sculpted turned-walnut pedestal stand with recessed brass ring
-    let woodTex = createWoodGrainTexture(isDarkRef.current);
+    // 2. Sculpted turned-walnut / styled pedestal stand with recessed metallic ring
+    let woodTex = createWoodGrainTexture(isDarkRef.current, styleRef.current);
     const plinthPts = [
       new THREE.Vector2(0, 0),
       new THREE.Vector2(1.30, 0),
@@ -1440,9 +1473,45 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
     const syncAppearance = () => {
       const dark = isDarkRef.current;
       const isPh = regionRef.current === 'PH';
-      const primary = isPh ? 0x10b981 : 0x0ea5e9;
-      const light = isPh ? 0x6ee7b7 : 0x7dd3fc;
-      const gaugeHexStr = isPh ? '#34d399' : '#38bdf8';
+      const st = styleRef.current;
+      const primary =
+        st === 'modern'
+          ? 0x38bdf8
+          : st === 'luxe'
+            ? 0xf59e0b
+            : st === 'pastel'
+              ? 0xe8a298
+              : isPh
+                ? 0x10b981
+                : 0x0ea5e9;
+      const light =
+        st === 'modern'
+          ? 0xbae6fd
+          : st === 'luxe'
+            ? 0xfde68a
+            : st === 'pastel'
+              ? 0xfbcfe8
+              : isPh
+                ? 0x6ee7b7
+                : 0x7dd3fc;
+      const metalHex =
+        st === 'modern'
+          ? 0xcbd5e1
+          : st === 'luxe'
+            ? 0xfbbf24
+            : st === 'pastel'
+              ? 0xe6a8a0
+              : 0xd8a346;
+      const gaugeHexStr =
+        st === 'modern'
+          ? '#38bdf8'
+          : st === 'luxe'
+            ? '#fbbf24'
+            : st === 'pastel'
+              ? '#f4a29e'
+              : isPh
+                ? '#34d399'
+                : '#38bdf8';
 
       renderer.toneMappingExposure = dark ? 1.12 : 1.04;
       hemiLight.intensity = dark ? 0.78 : 1.05;
@@ -1457,23 +1526,40 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
       shadowTex.dispose();
       shadowTex = nextShadowTex;
 
-      const nextWoodTex = createWoodGrainTexture(dark);
+      const nextWoodTex = createWoodGrainTexture(dark, st);
       plinthMat.map = nextWoodTex;
       lidWoodMat.map = nextWoodTex;
+      plinthMat.metalness = st === 'modern' ? 0.55 : st === 'pastel' ? 0.08 : 0.14;
+      plinthMat.roughness = st === 'modern' ? 0.28 : st === 'pastel' ? 0.24 : 0.46;
+      lidWoodMat.metalness = plinthMat.metalness;
+      lidWoodMat.roughness = plinthMat.roughness;
       plinthMat.needsUpdate = true;
       lidWoodMat.needsUpdate = true;
       woodTex.dispose();
       woodTex = nextWoodTex;
 
+      antiqueBrassMat.color.setHex(metalHex);
+      lidBrassMat.color.setHex(metalHex);
       plinthHaloMat.color.setHex(light);
       plinthHaloMat.emissive.setHex(primary);
       glowMat.color.setHex(primary);
       fillRingMat.color.setHex(light);
       fillRingMat.emissive.setHex(primary);
 
-      glassMat.color.setHex(dark ? 0xcbeafe : 0xe2e8f0);
-      glassMat.opacity = dark ? 0.13 : 0.15;
-      glassEdgeMat.color.setHex(dark ? 0xbae6fd : 0xcbd5e1);
+      glassMat.color.setHex(
+        st === 'luxe'
+          ? 0xfef3c7
+          : st === 'pastel'
+            ? 0xfce7f3
+            : st === 'modern'
+              ? 0xe0f2fe
+              : dark
+                ? 0xcbeafe
+                : 0xe2e8f0
+      );
+      glassMat.roughness = st === 'modern' ? 0.22 : 0.05;
+      glassMat.opacity = st === 'modern' ? 0.2 : dark ? 0.13 : 0.15;
+      glassEdgeMat.color.setHex(st === 'luxe' ? 0xfde68a : st === 'pastel' ? 0xfbcfe8 : dark ? 0xbae6fd : 0xcbd5e1);
       glassEdgeMat.opacity = dark ? 0.30 : 0.36;
       softboxLeftMat.opacity = dark ? 0.42 : 0.62;
       softboxRightMat.opacity = dark ? 0.20 : 0.32;
@@ -1516,6 +1602,9 @@ export const SavingsJar3D: React.FC<SavingsJar3DProps> = ({
       billPaletteDirtyRef.current = false;
     };
 
+    if (styleRef.current !== 'classic') {
+      syncAppearance();
+    }
     updateMoneyPile(displayedFill);
 
     const onPointerDown = (e: PointerEvent) => {

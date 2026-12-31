@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AtSign } from 'lucide-react';
-import type { SocialProfile } from '../types';
+import type { SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import {
   applyMentionSuggestion,
   filterMentionCandidates,
@@ -10,11 +10,13 @@ import {
   type MentionQueryMatch,
 } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CommunityMentionInputProps {
   value: string;
   onChange: (next: string) => void;
   allProfiles: ReadonlyArray<SocialProfile>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   myUid: string;
   followingIds?: ReadonlySet<string>;
   followerIds?: ReadonlySet<string>;
@@ -34,6 +36,7 @@ export const CommunityMentionInput: React.FC<CommunityMentionInputProps> = ({
   value,
   onChange,
   allProfiles,
+  verifiedBadges,
   myUid,
   followingIds,
   followerIds,
@@ -226,8 +229,11 @@ export const CommunityMentionInput: React.FC<CommunityMentionInputProps> = ({
                         size="xs"
                       />
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {cand.displayName}
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1 min-w-0">
+                          <span className="truncate">{cand.displayName}</span>
+                          {verifiedBadges?.has(cand.uid) && (
+                            <VerifiedBadge badge={verifiedBadges.get(cand.uid)} size="xs" displayStyle="icon" />
+                          )}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           @{handle}

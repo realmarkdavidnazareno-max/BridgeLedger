@@ -16,7 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { Currency, TransactionCategory } from '../types';
-import { resolveBankIds } from '../utils/bankBrand';
+import { resolveBankIds, type BankBrandId } from '../utils/bankBrand';
 import { BankMarkSvg } from './BankMarks';
 
 /**
@@ -102,6 +102,76 @@ function getFallbackLabel(nameOrId: string): string {
   return letters || 'VA';
 }
 
+const REAL_BANK_DOMAINS: Partial<Record<BankBrandId, string>> = {
+  bdo: 'bdo.com.ph',
+  bpi: 'bpi.com.ph',
+  gotyme: 'gotyme.com.ph',
+  seabank: 'seabank.ph',
+  maya: 'maya.ph',
+  ownbank: 'ownbank.com.ph',
+  mp2: 'pagibigfundservices.com',
+  tonik: 'tonikbank.com',
+  gcash: 'gcash.com',
+  unionbank: 'unionbankph.com',
+  metrobank: 'metrobank.com.ph',
+  landbank: 'landbank.com',
+  richart: 'taishinbank.com.tw',
+  linebank: 'line.me',
+  ctbc: 'ctbc.com',
+};
+
+const CUSTOM_BANK_LOGO_IMAGES: Partial<Record<BankBrandId, string>> = {
+  firstbank: '/assets/aistudio/image_06583f2b.png',
+  philmoney: '/assets/aistudio/image_2204008b.png',
+  gotyme: '/assets/aistudio/image_e039b2f4.png',
+  gcash: '/assets/aistudio/image_227c021c.png',
+  bdo: '/assets/aistudio/image_04e14d69.png',
+  ctbc: '/assets/aistudio/image_84ffd044.png',
+  bpi: '/assets/aistudio/image_502c0a27.png',
+  maya: '/assets/aistudio/image_ff234344.png',
+};
+
+const BankBrandIcon: React.FC<{ id: BankBrandId; fallbackLabel: string }> = ({
+  id,
+  fallbackLabel,
+}) => {
+  const [imgFailed, setImgFailed] = React.useState(false);
+  const customSrc = CUSTOM_BANK_LOGO_IMAGES[id];
+
+  if (customSrc && !imgFailed) {
+    return (
+      <img
+        src={customSrc}
+        alt=""
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        className="w-full h-full object-cover select-none"
+        draggable={false}
+      />
+    );
+  }
+
+  const domain = REAL_BANK_DOMAINS[id];
+
+  if (!domain || imgFailed) {
+    return <BankMarkSvg id={id} fallbackLabel={fallbackLabel} />;
+  }
+
+  return (
+    <span className="w-full h-full bg-white flex items-center justify-center p-[3px]">
+      <img
+        src={`https://www.google.com/s2/favicons?domain=${domain}&sz=128`}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className="w-full h-full object-contain select-none"
+        draggable={false}
+      />
+    </span>
+  );
+};
+
 /**
  * Real vector brand logo badge for banks and vaults in Calculator presets, Savings Goals, and Overview.
  * Renders overlapping dual logos when an institution string combines two banks (e.g. "SeaBank + Maya Savings").
@@ -152,9 +222,9 @@ export const BankLogoBadge: React.FC<{
         {ids.map((id) => (
           <span
             key={id}
-            className={`${pairCls} overflow-hidden ring-1 ring-black/10 dark:ring-white/10 shadow-xs inline-flex`}
+            className={`${pairCls} overflow-hidden ring-1 ring-black/10 dark:ring-white/15 bg-white shadow-xs inline-flex`}
           >
-            <BankMarkSvg id={id} fallbackLabel={fallback} />
+            <BankBrandIcon id={id} fallbackLabel={fallback} />
           </span>
         ))}
       </span>
@@ -171,9 +241,9 @@ export const BankLogoBadge: React.FC<{
   return (
     <span
       aria-hidden="true"
-      className={`${sizeCls} inline-flex items-center justify-center overflow-hidden shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/10`}
+      className={`${sizeCls} inline-flex items-center justify-center overflow-hidden shrink-0 bg-white shadow-xs ring-1 ring-black/10 dark:ring-white/15`}
     >
-      <BankMarkSvg id={ids[0]} fallbackLabel={fallback} />
+      <BankBrandIcon id={ids[0]} fallbackLabel={fallback} />
     </span>
   );
 };

@@ -10,13 +10,14 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { SocialLocationTag, SocialProfile } from '../types';
+import type { SocialLocationTag, SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import {
   formatCompactSocialCount,
   getFriendRelation,
   SOCIAL_LIMITS,
 } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import type { ConnectionsModalTab } from './CommunityFollowersModal';
 import type { SocialReportTarget } from './CommunityReportModal';
 
@@ -31,6 +32,7 @@ interface CommunityFriendsPanelProps {
   incomingRequestCount: number;
   visibleProfiles: SocialProfile[];
   profileSocialCounts: Record<string, { followersCount: number; followingCount: number }>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   followBusyUid: string | null;
   profileEditorOpen: boolean;
   setProfileEditorOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -65,6 +67,7 @@ export const CommunityFriendsPanel: React.FC<CommunityFriendsPanelProps> = ({
   incomingRequestCount,
   visibleProfiles,
   profileSocialCounts,
+  verifiedBadges,
   followBusyUid,
   profileEditorOpen,
   setProfileEditorOpen,
@@ -101,8 +104,11 @@ export const CommunityFriendsPanel: React.FC<CommunityFriendsPanelProps> = ({
               className="!rounded-full shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-50 truncate leading-tight">
-                {myProfile.displayName}
+              <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-50 leading-tight flex items-center gap-1.5 min-w-0">
+                <span className="truncate">{myProfile.displayName}</span>
+                {verifiedBadges?.has(myProfile.uid) && (
+                  <VerifiedBadge badge={verifiedBadges.get(myProfile.uid)} size="xs" />
+                )}
               </p>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                 {myProfile.username ? `@${myProfile.username}` : 'Set a handle'}
@@ -273,8 +279,11 @@ export const CommunityFriendsPanel: React.FC<CommunityFriendsPanelProps> = ({
                       className="!rounded-full"
                     />
                     <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {reqProfile.displayName}
+                      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1 min-w-0">
+                        <span className="truncate">{reqProfile.displayName}</span>
+                        {verifiedBadges?.has(reqProfile.uid) && (
+                          <VerifiedBadge badge={verifiedBadges.get(reqProfile.uid)} size="xs" />
+                        )}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {reqProfile.username ? `@${reqProfile.username}` : 'Friend request'}
@@ -408,9 +417,12 @@ export const CommunityFriendsPanel: React.FC<CommunityFriendsPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenProfile(member.uid, member)}
-                      className="block max-w-full text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 hover:underline truncate text-left cursor-pointer"
+                      className="flex items-center gap-1 max-w-full text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 hover:underline text-left cursor-pointer"
                     >
-                      {member.displayName}
+                      <span className="truncate">{member.displayName}</span>
+                      {verifiedBadges?.has(member.uid) && (
+                        <VerifiedBadge badge={verifiedBadges.get(member.uid)} size="xs" />
+                      )}
                     </button>
                     <button
                       type="button"

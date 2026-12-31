@@ -15,7 +15,11 @@
     "@google/genai": "^2.4.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "web-push": "^4.0.0"
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "msedge-tts": "^2.1.1",
+    "web-push": "^4.0.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

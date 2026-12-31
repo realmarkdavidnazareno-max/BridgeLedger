@@ -32,7 +32,7 @@ export default defineConfig(() => {
           theme_color: '#0b1120',
           background_color: '#0b1120',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           lang: 'en',
           categories: ['finance', 'productivity'],
           prefer_related_applications: false,
@@ -184,10 +184,11 @@ export default defineConfig(() => {
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
+        '@firebase/app',
       ],
     },
     resolve: {
-      dedupe: ['react', 'react-dom', '@firebase/app'],
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },

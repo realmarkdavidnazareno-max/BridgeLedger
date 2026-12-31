@@ -1,12 +1,14 @@
 import React from 'react';
 import { Film, Music, Play, Plus } from 'lucide-react';
-import type { GroupedDaylifeAuthor, SocialProfile } from '../types';
+import type { GroupedDaylifeAuthor, SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import { appendVideoPreviewFragment, getYouTubeEmbedUrl, isSafeMediaUrl } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CommunityDaylifeStripProps {
   myProfile: SocialProfile;
   groups: GroupedDaylifeAuthor[];
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   totalCount: number;
   onCreateDaylife: () => void;
   onSelectDaylife: (postId: string) => void;
@@ -15,6 +17,7 @@ interface CommunityDaylifeStripProps {
 export const CommunityDaylifeStrip: React.FC<CommunityDaylifeStripProps> = ({
   myProfile,
   groups,
+  verifiedBadges,
   totalCount,
   onCreateDaylife,
   onSelectDaylife,
@@ -116,7 +119,7 @@ export const CommunityDaylifeStrip: React.FC<CommunityDaylifeStripProps> = ({
                   src={safeMedia}
                   alt={item.caption || `Daylife by ${group.authorName}`}
                   loading="lazy"
-                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  className="absolute inset-0 w-full h-full object-cover"
                 />
               ) : item.mediaType === 'video' && safeMedia && !isYouTube ? (
                 <video
@@ -124,7 +127,7 @@ export const CommunityDaylifeStrip: React.FC<CommunityDaylifeStripProps> = ({
                   muted
                   playsInline
                   preload="metadata"
-                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 bg-black"
+                  className="absolute inset-0 w-full h-full object-cover bg-black"
                 />
               ) : (
                 <div className="absolute inset-0 bg-gradient-to-br from-slate-800 via-slate-900 to-black flex items-center justify-center">
@@ -179,8 +182,15 @@ export const CommunityDaylifeStrip: React.FC<CommunityDaylifeStripProps> = ({
                 </div>
 
                 <div className="min-w-0 space-y-0.5">
-                  <p className="text-[11px] font-bold text-white truncate drop-shadow-xs">
-                    {firstName}
+                  <p className="text-[11px] font-bold text-white flex items-center gap-1 min-w-0 drop-shadow-xs">
+                    <span className="truncate">{firstName}</span>
+                    {verifiedBadges?.has(group.authorId) && (
+                      <VerifiedBadge
+                        badge={verifiedBadges.get(group.authorId)}
+                        size="xs"
+                        displayStyle="icon"
+                      />
+                    )}
                   </p>
                   <p className="text-[10px] text-white/80 truncate">
                     {slideCount > 1 ? `${slideCount} items · ${latestSubtitle}` : latestSubtitle}

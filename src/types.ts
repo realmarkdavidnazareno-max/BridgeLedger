@@ -2,7 +2,7 @@ export type Currency = 'NTD' | 'PHP';
 
 export type TransactionType = 'expense' | 'income' | 'remittance';
 
-export type TabId = 'overview' | 'ledger' | 'remittances' | 'tasks' | 'goals' | 'journal' | 'calculator' | 'community';
+export type TabId = 'overview' | 'ledger' | 'history' | 'calendar' | 'remittances' | 'tasks' | 'goals' | 'couples365' | 'journal' | 'markets' | 'calculator' | 'community';
 
 export type Priority = 'low' | 'medium' | 'high';
 
@@ -62,6 +62,18 @@ export interface GoalDeposit {
   note?: string;
 }
 
+export type GoalVisualType =
+  | 'jar'
+  | 'house'
+  | 'car'
+  | 'travel'
+  | 'laptop'
+  | 'ring'
+  | 'education'
+  | 'vault';
+
+export type GoalVisualStyle = 'classic' | 'modern' | 'luxe' | 'pastel';
+
 export interface SavingsGoal {
   id: string;
   title: string;
@@ -72,6 +84,8 @@ export interface SavingsGoal {
   targetDate: string; // YYYY-MM-DD
   institution?: string;
   note?: string;
+  visualType?: GoalVisualType;
+  visualStyle?: GoalVisualStyle;
   depositHistory?: GoalDeposit[];
 }
 
@@ -133,7 +147,20 @@ export interface RememberedAccount {
   lastLoginAt: string;
 }
 
-export type JournalMood = 'great' | 'good' | 'calm' | 'stressed' | 'grateful';
+export type JournalMood = 'great' | 'good' | 'calm' | 'stressed' | 'grateful' | 'other';
+
+export type JournalCoverTheme = 'espresso' | 'forest' | 'navy' | 'burgundy' | 'linen';
+export type JournalViewMode = '2d' | '3d';
+
+export interface JournalBookSettings {
+  title: string;
+  author: string;
+  coverTheme: JournalCoverTheme;
+  viewMode: JournalViewMode;
+  lockEnabled: boolean;
+  pinHash?: string;
+  pinSalt?: string;
+}
 
 export interface JournalEntry {
   id: string;
@@ -141,8 +168,14 @@ export interface JournalEntry {
   title: string;
   content: string;
   mood: JournalMood;
+  customMood?: string;
   gratitude?: string;
   tags?: string[];
+  mediaType?: 'none' | 'image' | 'video';
+  mediaUrl?: string;
+  mediaUrls?: string[];
+  audioUrl?: string;
+  audioTitle?: string;
   updatedAt: string;
 }
 
@@ -183,6 +216,8 @@ export interface AppState {
   assistantAutoSpeak?: boolean;
   /** Personal reflection journal entries */
   journalEntries?: JournalEntry[];
+  /** Custom book cover title, author, 2D/3D view mode, and optional PIN lock */
+  journalBook?: JournalBookSettings;
   /** Personal daily to-do checklist (non-bill tasks) */
   personalTodos?: PersonalTodo[];
   /** Weekly & monthly planner items */
@@ -285,6 +320,40 @@ export interface PostComment {
   createdAtMs: number;
 }
 
+export type SocialCallMode = 'audio' | 'video';
+
+export type SocialCallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed';
+
+export interface SocialCallSession {
+  id: string;
+  convId: string;
+  callerId: string;
+  calleeId: string;
+  callerName: string;
+  callerPhotoUrl?: string;
+  mode: SocialCallMode;
+  status: SocialCallStatus;
+  offerSdp: string;
+  answerSdp?: string;
+  callerMicMuted?: boolean;
+  calleeMicMuted?: boolean;
+  callerCamOff?: boolean;
+  calleeCamOff?: boolean;
+  endedBy?: string;
+  endedReason?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SocialCallIceCandidate {
+  id: string;
+  ownerId: string;
+  candidate: string;
+  sdpMid: string;
+  sdpMLineIndex: number;
+  createdAtMs: number;
+}
+
 export interface SocialConversation {
   id: string;
   participantA: string;
@@ -304,6 +373,11 @@ export interface SocialConversation {
   pinnedMessageSenderId?: string;
   ghostedByA?: boolean;
   ghostedByB?: boolean;
+  activeCallId?: string;
+  activeCallMode?: SocialCallMode;
+  activeCallBy?: string;
+  activeCallByName?: string;
+  activeCallStatus?: 'idle' | 'ringing' | 'active';
   lastMessage: string;
   lastSenderId: string;
   createdAtMs: number;
@@ -334,6 +408,11 @@ export interface GroupForum {
   pinnedMessageText?: string;
   pinnedMessageMediaType?: SocialMediaType;
   pinnedMessageSenderId?: string;
+  activeCallId?: string;
+  activeCallMode?: SocialCallMode;
+  activeCallBy?: string;
+  activeCallByName?: string;
+  activeCallStatus?: 'idle' | 'active';
   lastMessage: string;
   lastSenderId: string;
   lastSenderName?: string;
@@ -355,5 +434,187 @@ export interface GroupedDaylifeAuthor {
   authorPreset?: string;
   latestCreatedAtMs: number;
   posts: SocialPost[];
+}
+
+export type SocialReportStatus = 'open' | 'resolved' | 'dismissed';
+
+export interface SocialReportRecord {
+  id: string;
+  reporterId: string;
+  targetType: 'post' | 'user';
+  targetId: string;
+  targetUserId?: string;
+  reason: SocialReportReason;
+  details?: string;
+  status: SocialReportStatus;
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAtMs?: number;
+  createdAtMs: number;
+}
+
+export type BadgeType =
+  | 'green'
+  | 'cinnamoroll'
+  | 'anime'
+  | 'sakura'
+  | 'crown'
+  | 'cat'
+  | 'star'
+  | 'cyber'
+  | 'ocean'
+  | 'fire'
+  | 'sparkle'
+  | 'custom';
+
+export type BadgeDisplayStyle = 'icon' | 'pill';
+
+export interface VerifiedBadge {
+  userId: string;
+  badgeType: BadgeType;
+  grantedBy: string;
+  grantedAtMs: number;
+  note?: string;
+  customLabel?: string;
+  customIcon?: string;
+  customColor?: string;
+  badgeStyle?: BadgeDisplayStyle;
+}
+
+export type AdminPromoKind = 'ad' | 'video_showcase';
+
+export type AdminPromoPlacement = 'community' | 'dashboard' | 'both';
+
+export interface AdminPromoItem {
+  id: string;
+  kind: AdminPromoKind;
+  title: string;
+  description?: string;
+  sponsorLabel?: string;
+  mediaUrl?: string;
+  thumbnailUrl?: string;
+  linkUrl?: string;
+  ctaLabel?: string;
+  durationLabel?: string;
+  accentColor?: string;
+  placement: AdminPromoPlacement;
+  active: boolean;
+  sortOrder: number;
+  createdBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+export type CoupleChallengePlanMode = 'classic' | 'fixed' | 'flexible';
+
+export type CoupleChallengeStatus = 'waiting' | 'active' | 'completed';
+
+export interface CoupleChallenge {
+  id: string;
+  ownerId: string;
+  partnerIds: string[];
+  partnerBId?: string;
+  partnerAName: string;
+  partnerBName?: string;
+  partnerAPhoto?: string;
+  partnerBPhoto?: string;
+  title: string;
+  motto?: string;
+  year: number;
+  currency: Currency;
+  planMode: CoupleChallengePlanMode;
+  fixedDailyAmount?: number;
+  targetTotal: number;
+  inviteCode: string;
+  status: CoupleChallengeStatus;
+  lastDepositBy?: string;
+  lastDepositByName?: string;
+  lastDepositDay?: number;
+  lastDepositAmount?: number;
+  lastDepositDateLabel?: string;
+  lastDepositAtMs?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CoupleChallengeEntry {
+  id: string;
+  challengeId: string;
+  ownerId: string;
+  ownerName: string;
+  dayNumber: number; // 1..366
+  dateIso: string; // YYYY-MM-DD
+  dateLabel: string; // e.g. "Jan 1"
+  amount: number;
+  currency: Currency;
+  note?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CoupleChallengeInvite {
+  inviteCode: string;
+  ownerId: string;
+  challengeId: string;
+  title: string;
+  partnerAName: string;
+  currency: Currency;
+  year: number;
+  planMode: CoupleChallengePlanMode;
+  targetTotal: number;
+  status: 'open' | 'claimed';
+  createdAtMs: number;
+}
+
+export type CoupleNotificationType = 'deposit' | 'nudge' | 'joined';
+
+export interface CoupleNotification {
+  id: string;
+  recipientUid: string;
+  senderUid: string;
+  senderName: string;
+  challengeId: string;
+  challengeTitle: string;
+  type: CoupleNotificationType;
+  dayNumber?: number;
+  dateLabel?: string;
+  amount?: number;
+  currency: Currency;
+  message: string;
+  read: boolean;
+  createdAtMs: number;
+}
+
+export interface GroupForumCallSession {
+  id: string;
+  forumId: string;
+  hostId: string;
+  hostName: string;
+  mode: SocialCallMode;
+  status: 'active' | 'ended';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface GroupForumCallParticipant {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  avatarPreset?: string;
+  micMuted: boolean;
+  camOff: boolean;
+  joinedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface GroupForumCallSignal {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  type: 'offer' | 'answer' | 'candidate';
+  sdp?: string;
+  candidate?: string;
+  sdpMid?: string;
+  sdpMLineIndex?: number;
+  createdAtMs: number;
 }
 

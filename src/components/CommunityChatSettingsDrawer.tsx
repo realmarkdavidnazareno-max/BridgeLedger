@@ -15,7 +15,7 @@ import {
   UserCircle2,
   X,
 } from 'lucide-react';
-import type { ChatThemeId, SocialConversation, SocialMessage } from '../types';
+import type { ChatThemeId, SocialConversation, SocialMessage, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import {
   CHAT_THEME_LIST,
   formatFileSize,
@@ -28,6 +28,7 @@ import {
   SOCIAL_LIMITS,
 } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import { CommunityVideoPlayer } from './CommunityVideoPlayer';
 
 type DrawerMediaTab = 'photos' | 'files' | 'links';
@@ -38,6 +39,7 @@ interface CommunityChatSettingsDrawerProps {
   messages: ReadonlyArray<SocialMessage>;
   myUid: string;
   myDisplayName: string;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   onClose: () => void;
   onChangeTheme: (theme: ChatThemeId) => Promise<void>;
   onSaveNicknames: (nicknames: { nicknameA: string; nicknameB: string }) => Promise<void>;
@@ -54,6 +56,7 @@ export const CommunityChatSettingsDrawer: React.FC<CommunityChatSettingsDrawerPr
   messages,
   myUid,
   myDisplayName,
+  verifiedBadges,
   onClose,
   onChangeTheme,
   onSaveNicknames,
@@ -165,8 +168,11 @@ export const CommunityChatSettingsDrawer: React.FC<CommunityChatSettingsDrawerPr
             size="lg"
           />
           <div className="min-w-0 max-w-full">
-            <p className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-              {other.displayName}
+            <p className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center justify-center gap-1.5 min-w-0">
+              <span className="truncate">{other.displayName}</span>
+              {verifiedBadges?.has(other.uid) && (
+                <VerifiedBadge badge={verifiedBadges.get(other.uid)} size="xs" />
+              )}
             </p>
             {other.nickname && other.nickname !== other.originalName && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">

@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
+  ArrowUpRight,
   BellRing,
   CheckCircle2,
   Clock,
+  RefreshCw,
   Send,
   Trash2,
   TrendingUp,
@@ -19,7 +22,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { Transaction } from '../types';
-import { formatCurrency } from '../utils/finance';
+import { formatCurrency, ntdToPhp, phpToNtd } from '../utils/finance';
 import {
   compareRemittanceChannels,
   computeRemittanceStats,
@@ -30,10 +33,16 @@ import {
 import { BankLogoBadge, CurrencyFlagBadge } from './Logos';
 import type { FavoriteBranchState } from '../utils/favoriteBranch';
 import { FavoriteBranchCard } from './FavoriteBranchModal';
+import { RemitInfographics } from './RemitInfographics';
 
 interface RemittancesViewProps {
   transactions: Transaction[];
   liveRate: number;
+  rateProvider?: string;
+  rateUpdatedAt?: string;
+  rateSource?: string;
+  rateRefreshing?: boolean;
+  onRefreshRate?: () => void;
   targetRate: number;
   activeMonth: string;
   theme: 'dark' | 'light';
@@ -52,6 +61,11 @@ const SEND_PRESETS = [5000, 10000, 15000, 20000, 30000];
 export const RemittancesView: React.FC<RemittancesViewProps> = ({
   transactions,
   liveRate,
+  rateProvider,
+  rateUpdatedAt,
+  rateSource,
+  rateRefreshing = false,
+  onRefreshRate,
   targetRate,
   activeMonth,
   theme,
@@ -67,9 +81,32 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
     String(targetRate > 0 ? targetRate : DEFAULT_TARGET_REMITTANCE_RATE)
   );
   const [sendAmountInput, setSendAmountInput] = useState<string>('15000');
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('bl_overview_remit_app_v1') || 'favorite-branch';
+    } catch {
+      return 'favorite-branch';
+    }
+  });
+  const [fxAmount, setFxAmount] = useState<string>('15000');
+  const [fxDirection, setFxDirection] = useState<'NTD_TO_PHP' | 'PHP_TO_NTD'>('NTD_TO_PHP');
+
+  const handleSelectChannel = (channelId: string) => {
+    setSelectedChannelId(channelId);
+    try {
+      window.localStorage.setItem('bl_overview_remit_app_v1', channelId);
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const safeTarget = targetRate > 0 ? targetRate : DEFAULT_TARGET_REMITTANCE_RATE;
   const sendAmountNtd = Math.max(0, Number(sendAmountInput) || 0);
+  const parsedFxInput = Math.max(0, Number(fxAmount) || 0);
+  const convertedValue =
+    fxDirection === 'NTD_TO_PHP'
+      ? ntdToPhp(parsedFxInput, liveRate)
+      : phpToNtd(parsedFxInput, liveRate);
 
   const stats = useMemo(
     () => computeRemittanceStats(transactions, liveRate),
@@ -138,6 +175,27 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
     });
   };
 
+  const handleLogRemitFromConverter = () => {
+    const ntdVal =
+      fxDirection === 'NTD_TO_PHP'
+        ? parsedFxInput
+        : Math.round(phpToNtd(parsedFxInput, liveRate));
+    if (ntdVal <= 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const date = today.startsWith(activeMonth) ? today : `${activeMonth}-15`;
+    onLogRemittance({
+      title: 'PH Remittance Transfer',
+      amount: ntdVal,
+      currency: 'NTD',
+      type: 'remittance',
+      category: 'Remittance',
+      date,
+      lockedRate: liveRate,
+      convertedPhpAmount: Math.round(ntdToPhp(ntdVal, liveRate)),
+      note: `Converted at 1 NTD = ${liveRate.toFixed(4)} PHP`,
+    });
+  };
+
   const isDark = theme === 'dark';
   const gridStroke = isDark ? '#1E293B' : '#E2E8F0';
   const axisTick = isDark ? '#94A3B8' : '#64748B';
@@ -145,69 +203,78 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Live FX Timing Signal & Target Rate Alert */}
+      {/* Compact Live FX Timing Signal & Target Rate Alert */}
       <section
-        className={`rounded-xl border p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5 ${
+        data-tour="remit-alert"
+        className={`rounded-xl border px-3 py-2.5 sm:px-4 sm:py-2.5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 ${
           isSendReady
-            ? 'border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/25'
-            : 'border-amber-500/40 bg-amber-50/60 dark:bg-amber-950/20'
+            ? 'border-emerald-500/35 bg-emerald-50/75 dark:bg-emerald-950/25'
+            : 'border-amber-500/35 bg-amber-50/65 dark:bg-amber-950/20'
         }`}
       >
-        <div className="flex items-start gap-3.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
               isSendReady
                 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                 : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
             }`}
           >
             {isSendReady ? (
-              <CheckCircle2 className="w-5 h-5" />
+              <CheckCircle2 className="w-4 h-4" />
             ) : (
-              <BellRing className="w-5 h-5" />
+              <BellRing className="w-4 h-4" />
             )}
           </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {isSendReady
-                  ? 'Target reached — favorable rate to send'
-                  : 'Waiting for target FX rate'}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h2 className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                {isSendReady ? 'Target reached' : 'Waiting for target'}
               </h2>
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                <CurrencyFlagBadge currency="NTD" size="sm" />1 =
+                <CurrencyFlagBadge currency="PHP" size="sm" />
+                {liveRate.toFixed(4)}
+              </span>
               <span
-                className={`text-xs font-mono-num font-semibold ${
+                className={`text-[10.5px] font-mono-num font-semibold whitespace-nowrap ${
                   isSendReady
                     ? 'text-emerald-700 dark:text-emerald-300'
                     : 'text-amber-700 dark:text-amber-300'
                 }`}
               >
-                {alert.gapToTarget >= 0 ? '+' : ''}
-                {alert.gapToTarget.toFixed(4)} PHP vs target
+                ({alert.gapToTarget >= 0 ? '+' : ''}
+                {alert.gapToTarget.toFixed(4)} vs target)
               </span>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 flex flex-wrap items-center gap-1.5">
-              <CurrencyFlagBadge currency="NTD" size="sm" />
-              <span className="font-mono-num font-semibold">1 NTD</span>
-              <ArrowRight className="w-3 h-3 text-slate-400" />
-              <CurrencyFlagBadge currency="PHP" size="sm" />
-              <span className="font-mono-num font-semibold">{liveRate.toFixed(4)} PHP</span>
-              {alert.pctVsAvg !== null && (
-                <span className="text-slate-500 dark:text-slate-400">
-                  · {alert.pctVsAvg >= 0 ? `+${alert.pctVsAvg}% above` : `${alert.pctVsAvg}% vs`} your{' '}
-                  {stats.weightedAvgRate.toFixed(4)} avg
+              {rateProvider && (
+                <span className="hidden md:inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                  · {rateSource === 'live' ? 'Live' : 'Cached'} · {rateProvider}
+                  {rateUpdatedAt ? ` · ${rateUpdatedAt.slice(0, 16)}` : ''}
                 </span>
               )}
-            </p>
+              {onRefreshRate && (
+                <button
+                  type="button"
+                  onClick={onRefreshRate}
+                  disabled={rateRefreshing}
+                  aria-label="Refresh live exchange rate"
+                  title="Refresh live exchange rate"
+                  className="p-1 rounded-md text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${rateRefreshing ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 shrink-0">
-          <form onSubmit={handleSaveTarget} className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <form onSubmit={handleSaveTarget} className="flex items-center gap-1.5">
             <label
               htmlFor="fx-target-rate"
-              className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              className="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
             >
-              Target rate
+              Target
             </label>
             <input
               id="fx-target-rate"
@@ -217,17 +284,21 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
               max="10"
               value={targetInput}
               onChange={(e) => setTargetInput(e.target.value)}
-              className="w-24 px-2.5 py-1.5 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              className="w-[70px] px-2 py-1 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
-              Set Alert
+              Set
             </button>
           </form>
 
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Quick target FX presets">
+          <div
+            className="hidden sm:flex items-center gap-1"
+            role="group"
+            aria-label="Quick target FX presets"
+          >
             {TARGET_PRESETS.map((preset) => {
               const active = Math.abs(safeTarget - preset) < 0.0005;
               return (
@@ -235,31 +306,31 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
                   key={preset}
                   type="button"
                   onClick={() => handleSelectTargetPreset(preset)}
-                  className={`px-2 py-1 text-[11px] font-mono-num rounded-md border transition-colors cursor-pointer ${
+                  className={`px-2 py-1 text-[10.5px] font-mono-num font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? 'border-sky-500 bg-sky-600 text-white'
-                      : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500'
+                      : 'border-slate-200 dark:border-slate-700 bg-white/85 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-slate-400'
                   }`}
                 >
                   {preset.toFixed(2)}
                 </button>
               );
             })}
-            {onOpenNotifications && (
-              <button
-                type="button"
-                onClick={onOpenNotifications}
-                className={`ml-auto sm:ml-1 inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                  notificationsEnabled
-                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
-                }`}
-              >
-                <BellRing className="w-3 h-3" />
-                {notificationsEnabled ? 'Alerts ON' : 'Phone Alert'}
-              </button>
-            )}
           </div>
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                notificationsEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                  : 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
+              }`}
+            >
+              <BellRing className="w-3 h-3 shrink-0" />
+              <span>{notificationsEnabled ? 'ON' : 'Alert'}</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -270,14 +341,137 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
             branch={favoriteBranch}
             liveRate={liveRate}
             sendNtd={sendAmountNtd > 0 ? sendAmountNtd : 10000}
+            channels={channels}
+            selectedChannelId={selectedChannelId}
+            onSelectChannel={handleSelectChannel}
             onOpenEditor={onOpenFavoriteBranch}
-            onQuickLog={() => {
-              const favRow = channels.find((c) => c.id === 'favorite-branch');
-              if (favRow) handleLogViaChannel(favRow);
+            onQuickLog={(picked) => {
+              const targetRow =
+                picked ?? channels.find((c) => c.id === 'favorite-branch') ?? channels[0];
+              if (targetRow) handleLogViaChannel(targetRow);
             }}
+            compact
           />
         </section>
       )}
+
+      {/* Infographic Graphs & Smart Remittance Tips */}
+      <RemitInfographics
+        channels={channels}
+        sendAmountNtd={sendAmountNtd > 0 ? sendAmountNtd : 10000}
+        liveRate={liveRate}
+        alert={alert}
+        weightedAvgRate={stats.weightedAvgRate}
+        selectedChannelId={selectedChannelId}
+        theme={theme}
+      />
+
+      {/* FX Bridge Converter (moved from Overview) */}
+      <section className="bl-card rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 sm:gap-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center -space-x-1.5 shrink-0">
+              <CurrencyFlagBadge
+                currency={fxDirection === 'NTD_TO_PHP' ? 'NTD' : 'PHP'}
+                size="sm"
+              />
+              <CurrencyFlagBadge
+                currency={fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD'}
+                size="sm"
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                FX Bridge Converter
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                1 NTD = {liveRate.toFixed(4)} PHP · 1 PHP = {(1 / liveRate).toFixed(4)} NTD
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setFxDirection((d) => (d === 'NTD_TO_PHP' ? 'PHP_TO_NTD' : 'NTD_TO_PHP'))
+            }
+            aria-label="Swap conversion direction"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/8 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Swap
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+          <div>
+            <label
+              htmlFor="fx-converter-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            >
+              {fxDirection === 'NTD_TO_PHP' ? 'Send from Taiwan (NTD)' : 'Target in Philippines (PHP)'}
+            </label>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-mono-num text-slate-400">
+                {fxDirection === 'NTD_TO_PHP' ? 'NT$' : '₱'}
+              </span>
+              <input
+                id="fx-converter-input"
+                type="number"
+                min="0"
+                step="100"
+                value={fxAmount}
+                onChange={(e) => setFxAmount(e.target.value)}
+                className="w-full pl-11 pr-4 py-2 rounded-xl bl-card-inset text-base font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-gradient-to-br from-sky-500/10 via-transparent to-emerald-500/12 border border-sky-500/15 dark:border-white/10 px-3.5 py-2 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {fxDirection === 'NTD_TO_PHP' ? 'Estimated PHP received' : 'Required Taiwan NTD'}
+              </p>
+              <p className="text-lg sm:text-xl font-bold font-mono-num text-emerald-600 dark:text-emerald-400 leading-tight">
+                {formatCurrency(
+                  convertedValue,
+                  fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD',
+                  2
+                )}
+              </p>
+            </div>
+            <CurrencyFlagBadge
+              currency={fxDirection === 'NTD_TO_PHP' ? 'PHP' : 'NTD'}
+              size="md"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogRemitFromConverter}
+            disabled={parsedFxInput <= 0}
+            className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 active:scale-[0.99] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shadow-sm cursor-pointer"
+          >
+            <span>Log as PH Remittance</span>
+            <ArrowUpRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap gap-2">
+          {[5000, 10000, 15000, 20000].map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => {
+                setFxDirection('NTD_TO_PHP');
+                setFxAmount(String(preset));
+              }}
+              className="py-1 px-3 rounded-lg text-xs font-mono-num bl-card-inset text-slate-700 dark:text-slate-200 hover:border-sky-500/40 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              NT${(preset / 1000).toFixed(0)}k
+            </button>
+          ))}
+        </div>
+      </section>
 
       {/* 4 Summary KPI Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -522,7 +716,7 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
             {channels.map((ch, idx) => (
               <li
                 key={ch.id}
-                className={`rounded-lg border p-3 flex items-center justify-between gap-3 transition-colors ${
+                className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 transition-colors ${
                   idx === 0
                     ? 'border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/20'
                     : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40'
@@ -556,8 +750,8 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <div className="text-right">
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-1.5 sm:pt-0 border-t border-slate-200/60 dark:border-slate-800/70 sm:border-t-0">
+                  <div className="text-left sm:text-right">
                     <p className="text-xs font-mono-num font-semibold text-slate-900 dark:text-slate-100">
                       {formatCurrency(ch.netPhp, 'PHP')}
                     </p>
@@ -572,7 +766,7 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
                     onClick={() => handleLogViaChannel(ch)}
                     disabled={sendAmountNtd <= 0}
                     aria-label={`Log remittance via ${ch.name}`}
-                    className="px-2.5 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-medium transition-colors whitespace-nowrap"
+                    className="min-h-[34px] px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Log
                   </button>
@@ -585,8 +779,8 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
 
       {/* Full Remittance Log Table */}
       <section className="bl-card rounded-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div>
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Remittance Log ({stats.count})
             </h2>
@@ -594,7 +788,7 @@ export const RemittancesView: React.FC<RemittancesViewProps> = ({
               Every cross-border Taiwan → Philippines transfer synced with your Expense Ledger.
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+          <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-num whitespace-nowrap shrink-0">
             <Clock className="w-3.5 h-3.5 text-sky-500" />
             Live {liveRate.toFixed(4)}
           </span>

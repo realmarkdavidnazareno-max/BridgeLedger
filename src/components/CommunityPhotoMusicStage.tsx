@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Maximize2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { formatAudioTime, SOCIAL_LIMITS } from '../utils/social';
-import { mediaCoordinator } from '../utils/mediaCoordinator';
+import { isAudioUnlocked, mediaCoordinator, subscribeAudioUnlock } from '../utils/mediaCoordinator';
 
 interface CommunityPhotoMusicStageProps {
   imageUrl: string;
@@ -11,6 +11,7 @@ interface CommunityPhotoMusicStageProps {
   stageLabel?: string;
   compact?: boolean;
   editableTitle?: boolean;
+  autoPlayOnScroll?: boolean;
   onTitleChange?: (nextTitle: string) => void;
   onOpenDaylife?: () => void;
   topRightOverlay?: React.ReactNode;
@@ -24,49 +25,140 @@ export const CommunityPhotoMusicStage: React.FC<CommunityPhotoMusicStageProps> =
   stageLabel = 'Photo + Music',
   compact = false,
   editableTitle = false,
+  autoPlayOnScroll,
   onTitleChange,
   onOpenDaylife,
   topRightOverlay,
 }) => {
   const playerId = useId();
+  const stageRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const programmaticPauseRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const inViewRef = useRef(false);
+  const waitingForUnlockRef = useRef(false);
+
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState(false);
 
+  const shouldAutoPlay = autoPlayOnScroll ?? (!compact && !editableTitle);
+
   useEffect(() => {
     setPlaying(false);
     setCurrentTime(0);
     setDuration(0);
     setError(false);
+    userPausedRef.current = false;
+    waitingForUnlockRef.current = false;
   }, [imageUrl, audioUrl]);
 
   useEffect(() => {
     const unregister = mediaCoordinator.register(playerId, () => {
       const el = audioRef.current;
       if (el && !el.paused) {
+        programmaticPauseRef.current = true;
         el.pause();
       }
     });
     const el = audioRef.current;
     return () => {
       unregister();
-      if (el) el.pause();
+      if (el) {
+        programmaticPauseRef.current = true;
+        el.pause();
+      }
     };
   }, [playerId]);
+
+  useEffect(() => {
+    if (!shouldAutoPlay || error) return;
+    const node = stageRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+
+    let unsubscribeUnlock: (() => void) | null = null;
+
+    const tryAutoPlay = () => {
+      const el = audioRef.current;
+      if (!el || userPausedRef.current || !inViewRef.current || !el.paused) return;
+      mediaCoordinator.notifyStarted(playerId);
+      const promise = el.play();
+      if (promise && typeof promise.catch === 'function') {
+        void promise.catch((err: unknown) => {
+          const name = err instanceof Error ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'AbortError') {
+            waitingForUnlockRef.current = true;
+            setPlaying(false);
+            if (!unsubscribeUnlock && !isAudioUnlocked()) {
+              unsubscribeUnlock = subscribeAudioUnlock(() => {
+                unsubscribeUnlock = null;
+                waitingForUnlockRef.current = false;
+                tryAutoPlay();
+              });
+            }
+            return;
+          }
+          setPlaying(false);
+        });
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        const el = audioRef.current;
+        if (!entry || !el) return;
+
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.25) {
+          inViewRef.current = false;
+          if (!el.paused) {
+            programmaticPauseRef.current = true;
+            el.pause();
+          }
+          if (entry.intersectionRatio < 0.1) {
+            userPausedRef.current = false;
+          }
+          return;
+        }
+
+        if (entry.intersectionRatio >= 0.55) {
+          inViewRef.current = true;
+          if (!userPausedRef.current && el.paused) {
+            tryAutoPlay();
+          }
+        }
+      },
+      { threshold: [0.1, 0.25, 0.55] }
+    );
+
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      if (unsubscribeUnlock) {
+        unsubscribeUnlock();
+        unsubscribeUnlock = null;
+      }
+    };
+  }, [shouldAutoPlay, audioUrl, error, playerId]);
 
   const togglePlay = () => {
     const el = audioRef.current;
     if (!el || error) return;
     if (el.paused) {
+      userPausedRef.current = false;
+      waitingForUnlockRef.current = false;
       mediaCoordinator.notifyStarted(playerId);
-      void el.play().catch(() => {
+      void el.play().catch((err: unknown) => {
+        const name = err instanceof Error ? err.name : '';
         setPlaying(false);
-        setError(true);
+        if (name !== 'NotAllowedError' && name !== 'AbortError') {
+          setError(true);
+        }
       });
     } else {
+      userPausedRef.current = true;
       el.pause();
     }
   };
@@ -91,6 +183,7 @@ export const CommunityPhotoMusicStage: React.FC<CommunityPhotoMusicStageProps> =
   const pauseBeforeExternalOpen = () => {
     const el = audioRef.current;
     if (el && !el.paused) {
+      programmaticPauseRef.current = true;
       el.pause();
     }
     onOpenDaylife?.();
@@ -101,6 +194,7 @@ export const CommunityPhotoMusicStage: React.FC<CommunityPhotoMusicStageProps> =
 
   return (
     <div
+      ref={stageRef}
       data-testid="photo-music-stage"
       data-playing={playing ? 'true' : 'false'}
       className="isolate p-1.5 rounded-2xl bg-white/80 dark:bg-white/[0.04] ring-1 ring-black/8 dark:ring-white/10"
@@ -109,13 +203,21 @@ export const CommunityPhotoMusicStage: React.FC<CommunityPhotoMusicStageProps> =
         <audio
           ref={audioRef}
           src={audioUrl}
+          loop
           muted={muted}
-          preload="metadata"
+          playsInline
+          preload={shouldAutoPlay ? 'auto' : 'metadata'}
           onPlay={() => {
+            waitingForUnlockRef.current = false;
             mediaCoordinator.notifyStarted(playerId);
             setPlaying(true);
           }}
-          onPause={() => setPlaying(false)}
+          onPause={() => {
+            if (programmaticPauseRef.current) {
+              programmaticPauseRef.current = false;
+            }
+            setPlaying(false);
+          }}
           onEnded={() => {
             setPlaying(false);
             setCurrentTime(0);
@@ -132,16 +234,27 @@ export const CommunityPhotoMusicStage: React.FC<CommunityPhotoMusicStageProps> =
           }}
         />
 
-        {/* Animated Ken Burns Photo Layer */}
-        <img
-          src={imageUrl}
-          alt={alt}
-          loading={compact ? 'eager' : 'lazy'}
-          className={`w-full object-cover daylife-ken-burns motion-reduce:animate-none ${
-            compact ? 'max-h-72' : 'max-h-[460px]'
+        {/* Steady Full-Frame Photo Layer (no crop or zoom in/out) */}
+        <div
+          className={`relative w-full flex items-center justify-center bg-slate-950 overflow-hidden ${
+            compact ? 'min-h-[180px] max-h-72' : 'min-h-[240px] max-h-[500px]'
           }`}
-          style={{ animationPlayState: playing ? 'running' : 'paused' }}
-        />
+        >
+          <img
+            src={imageUrl}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover blur-2xl opacity-35 scale-110 pointer-events-none"
+          />
+          <img
+            src={imageUrl}
+            alt={alt}
+            loading={compact ? 'eager' : 'lazy'}
+            className={`relative z-[1] w-full h-auto object-contain ${
+              compact ? 'max-h-72' : 'max-h-[500px]'
+            }`}
+          />
+        </div>
 
         {/* Full-frame Play / Pause Tap Area */}
         <button

@@ -58,6 +58,7 @@ interface ProfileSettingsModalProps {
   onLockNow: () => void;
   onOpenBudgetModal: () => void;
   onOpenSupportInfo?: (tab: SupportInfoTab) => void;
+  onOpenTutorial?: () => void;
   onOpenPrivacy?: () => void;
   localEncryptionActive?: boolean;
   localAccountUid?: string | null;
@@ -85,6 +86,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   onLockNow,
   onOpenBudgetModal,
   onOpenSupportInfo,
+  onOpenTutorial,
   onOpenPrivacy,
   localEncryptionActive = false,
   localAccountUid = null,
@@ -264,9 +266,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-      setSecMsg({ tone: 'ok', text: 'Login password updated securely on this device.' });
-    } catch {
-      setSecMsg({ tone: 'err', text: 'Could not update your login password right now.' });
+      setSecMsg({ tone: 'ok', text: 'Offline login password updated securely on this device.' });
+    } catch (err) {
+      setSecMsg({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Could not update your login password right now.',
+      });
     } finally {
       setPasswordBusy(false);
     }
@@ -704,7 +709,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Login Password Section (for offline username & password accounts) */}
+              {/* Login Password Section (for offline device vault accounts) */}
               {localAccountUid && (
                 <form
                   onSubmit={(e) => void handleChangePassword(e)}
@@ -713,10 +718,10 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   <div>
                     <h4 className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
                       <Lock className="w-4 h-4 text-sky-500" />
-                      Login Password
+                      Offline Vault Password
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Change the offline login password for @{profile.username || 'your account'} (saved as a salted hash on this device).
+                      {`Change the offline login password for @${profile.username || 'your account'} (saved as a salted hash on this device).`}
                     </p>
                   </div>
 
@@ -1084,6 +1089,34 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       Active
                     </span>
                   )}
+                </button>
+              )}
+
+              {onOpenTutorial && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenTutorial();
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                      <HelpCircle className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        App Tutorial
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        Step-by-step walkthrough for every feature
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium text-sky-600 dark:text-sky-400 shrink-0">
+                    Open
+                  </span>
                 </button>
               )}
 

@@ -334,7 +334,7 @@ export const CommunityPhotoCollage: React.FC<CommunityPhotoCollageProps> = ({
             }
             loading="lazy"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+            className="w-full h-full object-contain bg-slate-950/90"
           />
           {showOverflow && (
             <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px] flex flex-col items-center justify-center text-white">

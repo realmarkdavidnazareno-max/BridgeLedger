@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Calendar, Clock, Minus, Plus, Trash2, X } from 'lucide-react';
-import type { SavingsGoal } from '../types';
+import { Calendar, Clock, Minus, Plus, Settings2, Trash2, X } from 'lucide-react';
+import type { GoalVisualStyle, GoalVisualType, SavingsGoal } from '../types';
 import {
   formatCurrency,
   formatGoalEntryNote,
@@ -12,7 +12,8 @@ import {
   phpToNtd,
 } from '../utils/finance';
 import { BankLogoBadge, CurrencyFlagBadge } from './Logos';
-import { SavingsJar3D } from './SavingsJar3D';
+import { GoalVisual3D } from './GoalVisual3D';
+import { GoalVisualPicker } from './GoalVisualPicker';
 import { DepositMoneyPopup, type DepositPopupEvent } from './DepositMoneyPopup';
 import {
   computeJarFillPercent,
@@ -20,6 +21,12 @@ import {
   computeMilestoneState,
   computeNextEncouragement,
 } from '../utils/savingsJar';
+import {
+  getGoalStyleMeta,
+  getGoalVisualMeta,
+  sanitizeGoalVisualStyle,
+  sanitizeGoalVisualType,
+} from '../utils/goalVisual';
 import {
   breakDownCurrency,
   type CurrencyBreakdownItem,
@@ -34,6 +41,11 @@ interface GoalHistoryModalProps {
   onDepositGoal: (goalId: string, amount: number, date: string, note?: string) => void;
   onWithdrawGoal: (goalId: string, amount: number, date: string, note?: string) => void;
   onDeleteDeposit: (goalId: string, depositId: string) => void;
+  onUpdateGoalVisual?: (
+    goalId: string,
+    visualType: GoalVisualType,
+    visualStyle?: GoalVisualStyle
+  ) => void;
 }
 
 export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
@@ -44,12 +56,14 @@ export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
   onDepositGoal,
   onWithdrawGoal,
   onDeleteDeposit,
+  onUpdateGoalVisual,
 }) => {
   const [entryMode, setEntryMode] = useState<'deposit' | 'withdraw'>('deposit');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [showShapePicker, setShowShapePicker] = useState(false);
   const [depositPulse, setDepositPulse] = useState<{
     key: number;
     amount: number;
@@ -66,6 +80,7 @@ export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
     setDate(new Date().toISOString().slice(0, 10));
     setNote('');
     setError(null);
+    setShowShapePicker(false);
     setDepositPulse(null);
     setPopupEvent(null);
     if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
@@ -236,7 +251,9 @@ export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
                 compact
                 onDismiss={() => setPopupEvent(null)}
               />
-              <SavingsJar3D
+              <GoalVisual3D
+                visualType={goal.visualType}
+                visualStyle={goal.visualStyle}
                 fillRatio={fillRatio}
                 region={goal.region}
                 isDark={isDark}
@@ -247,9 +264,22 @@ export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
                 className="w-full h-full"
               />
             </div>
-            <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 text-center">
-              Drag jar to rotate
-            </span>
+            <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+              <span>Drag to spin</span>
+              {onUpdateGoalVisual && (
+                <button
+                  type="button"
+                  onClick={() => setShowShapePicker((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-300/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Settings2 className="w-2.5 h-2.5" />
+                  <span>
+                    {getGoalVisualMeta(goal.visualType).label} ·{' '}
+                    {getGoalStyleMeta(goal.visualType, goal.visualStyle).label}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-2 sm:space-y-2.5 min-w-0">
@@ -334,6 +364,36 @@ export const GoalHistoryModal: React.FC<GoalHistoryModalProps> = ({
             })()}
           </div>
         </div>
+
+        {showShapePicker && onUpdateGoalVisual && (
+          <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/75 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-700 dark:text-slate-200">
+                Customize 3D Goal Shape
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowShapePicker(false)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close shape picker"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <GoalVisualPicker
+              compact
+              region={goal.region}
+              value={sanitizeGoalVisualType(goal.visualType)}
+              styleValue={sanitizeGoalVisualStyle(goal.visualStyle)}
+              onChange={(next) => {
+                onUpdateGoalVisual(goal.id, next, sanitizeGoalVisualStyle(goal.visualStyle));
+              }}
+              onStyleChange={(nextStyle) => {
+                onUpdateGoalVisual(goal.id, sanitizeGoalVisualType(goal.visualType), nextStyle);
+              }}
+            />
+          </div>
+        )}
 
         {/* Scrollable Deposit/Withdraw Form & History */}
         <div ref={scrollBodyRef} className="flex-1 p-4 sm:p-6 space-y-5 overflow-y-auto overscroll-contain">

@@ -2,7 +2,7 @@ import type { AppState, TabId } from '../types';
 import { formatCurrency } from './finance';
 import { DEFAULT_TARGET_REMITTANCE_RATE } from './remittance';
 
-export type AlertKind = 'fx' | 'bill' | 'budget';
+export type AlertKind = 'fx' | 'bill' | 'budget' | 'couples';
 export type AlertTone = 'emerald' | 'amber' | 'rose' | 'sky';
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -21,6 +21,8 @@ export interface NotificationPrefs {
   billsEnabled: boolean;
   budgetEnabled: boolean;
   corridorEnabled: boolean;
+  soundAndHapticsEnabled: boolean;
+  nativeForegroundOnly: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
@@ -28,10 +30,76 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   billsEnabled: true,
   budgetEnabled: true,
   corridorEnabled: true,
+  soundAndHapticsEnabled: true,
+  nativeForegroundOnly: true,
 };
 
 const PREFS_KEY = 'bridgeledger_notif_prefs_v1';
 const SENT_KEYS_KEY = 'bridgeledger_alerts_sent_v1';
+
+export function isStandaloneApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
+/**
+ * Soft native app notification chime & subtle mobile haptic vibration.
+ */
+export function triggerNativeAppFeedback(
+  tone: AlertTone = 'sky',
+  enabled = true
+): void {
+  if (!enabled || typeof window === 'undefined') return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(tone === 'rose' ? [26, 40, 26] : [18, 36, 18]);
+    }
+  } catch {
+    // Ignore unsupported vibrate
+  }
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const freqs =
+      tone === 'emerald'
+        ? [659.25, 880]
+        : tone === 'amber'
+          ? [587.33, 783.99]
+          : tone === 'rose'
+            ? [523.25, 659.25]
+            : [698.46, 932.33];
+
+    freqs.forEach((freq, idx) => {
+      const start = now + idx * 0.09;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.045, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.24);
+    });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 600);
+  } catch {
+    // Ignore audio context autoplay blocks before gesture
+  }
+}
 
 function getTodayIso(): string {
   const now = new Date();
@@ -182,6 +250,10 @@ export function loadNotificationPrefs(): NotificationPrefs {
       billsEnabled: typeof parsed.billsEnabled === 'boolean' ? parsed.billsEnabled : true,
       budgetEnabled: typeof parsed.budgetEnabled === 'boolean' ? parsed.budgetEnabled : true,
       corridorEnabled: typeof parsed.corridorEnabled === 'boolean' ? parsed.corridorEnabled : true,
+      soundAndHapticsEnabled:
+        typeof parsed.soundAndHapticsEnabled === 'boolean' ? parsed.soundAndHapticsEnabled : true,
+      nativeForegroundOnly:
+        typeof parsed.nativeForegroundOnly === 'boolean' ? parsed.nativeForegroundOnly : true,
     };
   } catch {
     return DEFAULT_NOTIFICATION_PREFS;
@@ -233,23 +305,34 @@ export async function requestPhoneNotificationPermission(): Promise<Notification
 }
 
 /**
- * Triggers a native OS/phone notification when permission is granted.
- * Prefers ServiceWorkerRegistration.showNotification (required on Android Chrome & iOS PWA)
- * and falls back to the window Notification constructor in non-SW dev mode.
+ * Triggers a background OS/PWA notification only when appropriate:
+ * Suppresses Chrome's browser popup while the user is actively viewing the app in foreground
+ * so the app's native floating heads-up banner takes priority with zero Chrome UI clutter.
  */
 export async function showSystemNotification(
   title: string,
   body: string,
-  tag?: string
+  tag?: string,
+  config?: { forceBrowserPopup?: boolean }
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
-  const options: NotificationOptions & { vibrate?: number[] } = {
+  const prefs = loadNotificationPrefs();
+  const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+  if (!config?.forceBrowserPopup && (prefs.nativeForegroundOnly || isVisible)) {
+    // While the app is open on screen (or native-only mode is preferred), skip Chrome's browser popup.
+    if (isVisible || !isStandaloneApp()) {
+      return false;
+    }
+  }
+
+  const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: tag || `bl-${Date.now()}`,
+    renotify: true,
     vibrate: [120, 60, 120],
   };
 
@@ -263,6 +346,11 @@ export async function showSystemNotification(
     }
   } catch {
     // Fall through to window Notification fallback
+  }
+
+  // Only fall back to window.Notification if running installed PWA and SW registration wasn't ready
+  if (!isStandaloneApp() && !config?.forceBrowserPopup) {
+    return false;
   }
 
   try {

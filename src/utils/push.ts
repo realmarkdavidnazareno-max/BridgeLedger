@@ -213,10 +213,14 @@ export interface CommunityDeepLink {
 const ALLOWED_TABS: ReadonlySet<TabId> = new Set([
   'overview',
   'ledger',
+  'history',
+  'calendar',
   'remittances',
   'tasks',
   'goals',
+  'couples365',
   'journal',
+  'markets',
   'community',
   'calculator',
 ]);

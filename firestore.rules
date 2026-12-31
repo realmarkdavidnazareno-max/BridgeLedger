@@ -83,6 +83,8 @@ service cloud.firestore {
           'targetRemittanceRate', 'ntdMonthlyBudget', 'phpMonthlyBudget',
           'monthlyRemittanceTargetNtd', 'openingPhpVaultBalance',
           'openingNtdBalance', 'assistantName', 'assistantAutoSpeak',
+          'journalBookTitle', 'journalBookAuthor', 'journalCoverTheme', 'journalViewMode',
+          'journalLockEnabled', 'journalPinHash', 'journalPinSalt',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId
@@ -99,6 +101,19 @@ service cloud.firestore {
         && (!('biometricCredentialId' in data) || (data.biometricCredentialId is string && data.biometricCredentialId.size() <= 512))
         && (!('assistantName' in data) || (data.assistantName is string && data.assistantName.size() <= 24))
         && (!('assistantAutoSpeak' in data) || data.assistantAutoSpeak is bool)
+        && (!('journalBookTitle' in data) || (data.journalBookTitle is string && data.journalBookTitle.size() <= 60))
+        && (!('journalBookAuthor' in data) || (data.journalBookAuthor is string && data.journalBookAuthor.size() <= 60))
+        && (!('journalCoverTheme' in data) || (
+          data.journalCoverTheme == 'espresso'
+          || data.journalCoverTheme == 'forest'
+          || data.journalCoverTheme == 'navy'
+          || data.journalCoverTheme == 'burgundy'
+          || data.journalCoverTheme == 'linen'
+        ))
+        && (!('journalViewMode' in data) || (data.journalViewMode == '2d' || data.journalViewMode == '3d'))
+        && (!('journalLockEnabled' in data) || data.journalLockEnabled is bool)
+        && (!('journalPinHash' in data) || (data.journalPinHash is string && data.journalPinHash.size() <= 128))
+        && (!('journalPinSalt' in data) || (data.journalPinSalt is string && data.journalPinSalt.size() <= 64))
         && isValidTheme(data.theme)
         && isValidMonthStr(data.activeMonth)
         && data.targetRemittanceRate is number
@@ -165,6 +180,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGoalVisualType(val) {
+      return val == 'jar'
+        || val == 'house'
+        || val == 'car'
+        || val == 'travel'
+        || val == 'laptop'
+        || val == 'ring'
+        || val == 'education'
+        || val == 'vault';
+    }
+
+    function isValidGoalVisualStyle(val) {
+      return val == 'classic'
+        || val == 'modern'
+        || val == 'luxe'
+        || val == 'pastel';
+    }
+
     function isValidGoal(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'title', 'region', 'currency',
@@ -174,7 +207,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'title', 'region', 'currency',
           'targetAmount', 'currentAmount', 'targetDate',
-          'institution', 'note', 'createdAt', 'updatedAt'
+          'institution', 'note', 'visualType', 'visualStyle', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -185,6 +218,8 @@ service cloud.firestore {
         && isValidDateStr(data.targetDate)
         && (!('institution' in data) || (data.institution is string && data.institution.size() <= 120))
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('visualType' in data) || isValidGoalVisualType(data.visualType))
+        && (!('visualStyle' in data) || isValidGoalVisualStyle(data.visualStyle))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -199,15 +234,36 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidJournalMediaUrls(val) {
+      return val is list
+        && val.size() >= 1
+        && val.size() <= 6
+        && isValidSocialMediaUrl(val[0], 'image')
+        && (val.size() <= 1 || isValidSocialMediaUrl(val[1], 'image'))
+        && (val.size() <= 2 || isValidSocialMediaUrl(val[2], 'image'))
+        && (val.size() <= 3 || isValidSocialMediaUrl(val[3], 'image'))
+        && (val.size() <= 4 || isValidSocialMediaUrl(val[4], 'image'))
+        && (val.size() <= 5 || isValidSocialMediaUrl(val[5], 'image'));
+    }
+
     function isValidJournalEntry(data, userId) {
       return data.keys().hasAll(['ownerId', 'date', 'title', 'content', 'mood', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'date', 'title', 'content', 'mood', 'gratitude', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'date', 'title', 'content', 'mood', 'customMood', 'gratitude',
+          'mediaType', 'mediaUrl', 'mediaUrls', 'audioUrl', 'audioTitle', 'createdAt', 'updatedAt'
+        ])
         && data.ownerId is string && data.ownerId == userId
         && isValidDateStr(data.date)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.content is string && data.content.size() <= 4000
-        && (data.mood == 'great' || data.mood == 'good' || data.mood == 'calm' || data.mood == 'stressed' || data.mood == 'grateful')
+        && (data.mood == 'great' || data.mood == 'good' || data.mood == 'calm' || data.mood == 'stressed' || data.mood == 'grateful' || data.mood == 'other')
+        && (!('customMood' in data) || (data.customMood is string && data.customMood.size() <= 40))
         && (!('gratitude' in data) || (data.gratitude is string && data.gratitude.size() <= 600))
+        && (!('mediaType' in data) || (data.mediaType == 'none' || data.mediaType == 'image' || data.mediaType == 'video'))
+        && (!('mediaUrl' in data) || (('mediaType' in data) && isValidSocialMediaUrl(data.mediaUrl, data.mediaType)))
+        && (!('mediaUrls' in data) || (('mediaType' in data) && data.mediaType == 'image' && isValidJournalMediaUrls(data.mediaUrls)))
+        && (!('audioUrl' in data) || isValidSocialAudioUrl(data.audioUrl))
+        && (!('audioTitle' in data) || (data.audioTitle is string && data.audioTitle.size() <= 100))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -282,6 +338,11 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'assistantName', 'assistantAutoSpeak', 'updatedAt'
           ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'journalBookTitle', 'journalBookAuthor', 'journalCoverTheme',
+            'journalViewMode', 'journalLockEnabled', 'journalPinHash',
+            'journalPinSalt', 'updatedAt'
+          ])
         );
       allow delete: if isVerifiedOwner(userId) && isValidId(userId);
 
@@ -354,9 +415,13 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['currentAmount', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['visualType', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['visualStyle', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['visualType', 'visualStyle', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'region', 'currency', 'targetAmount',
-              'currentAmount', 'targetDate', 'institution', 'note', 'updatedAt'
+              'currentAmount', 'targetDate', 'institution', 'note',
+              'visualType', 'visualStyle', 'updatedAt'
             ])
           )
           && userExists(userId);
@@ -399,7 +464,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'date', 'title', 'content', 'mood', 'gratitude', 'updatedAt'
+            'date', 'title', 'content', 'mood', 'customMood', 'gratitude',
+            'mediaType', 'mediaUrl', 'mediaUrls', 'audioUrl', 'audioTitle', 'updatedAt'
           ])
           && userExists(userId);
         allow delete: if isVerifiedOwner(userId) && isValidId(entryId) && userExists(userId);
@@ -456,12 +522,118 @@ service cloud.firestore {
           && userExists(userId);
         allow delete: if isVerifiedOwner(userId) && isValidId(planId) && userExists(userId);
       }
+
+      // ---- Immutable Write-Once Legal Agreement Acceptance Records ----
+      function isValidLegalAgreement(data, userId) {
+        return data.keys().hasAll([
+            'ownerId', 'version', 'agreementHash',
+            'termsAccepted', 'privacyAccepted', 'financialAndAntiBotAccepted',
+            'humanVerified', 'humanVerificationHash', 'humanChallengeKind',
+            'userAgentSummary', 'locale', 'locked', 'acceptedAt'
+          ])
+          && data.keys().hasOnly([
+            'ownerId', 'version', 'agreementHash',
+            'termsAccepted', 'privacyAccepted', 'financialAndAntiBotAccepted',
+            'humanVerified', 'humanVerificationHash', 'humanChallengeKind',
+            'userAgentSummary', 'locale', 'locked', 'acceptedAt'
+          ])
+          && data.ownerId is string && data.ownerId == userId
+          && data.version is string && data.version.size() >= 1 && data.version.size() <= 40 && data.version.matches('^[a-zA-Z0-9_\\-]+$')
+          && data.agreementHash is string && data.agreementHash.size() == 64 && data.agreementHash.matches('^[a-f0-9]{64}$')
+          && data.termsAccepted == true
+          && data.privacyAccepted == true
+          && data.financialAndAntiBotAccepted == true
+          && data.humanVerified == true
+          && data.humanVerificationHash is string && data.humanVerificationHash.size() >= 16 && data.humanVerificationHash.size() <= 128 && data.humanVerificationHash.matches('^[a-zA-Z0-9_\\-]+$')
+          && (data.humanChallengeKind == 'code' || data.humanChallengeKind == 'math')
+          && data.userAgentSummary is string && data.userAgentSummary.size() <= 160
+          && data.locale is string && data.locale.size() <= 32
+          && data.locked == true
+          && data.acceptedAt is timestamp;
+      }
+
+      match /legalAgreements/{versionId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(versionId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(versionId)
+          && isValidLegalAgreement(incoming(), userId)
+          && incoming().version == versionId
+          && incoming().acceptedAt == request.time
+          && userExists(userId);
+        allow update: if false;
+        allow delete: if false;
+      }
     }
 
     // ---- Social & Messaging Helpers (Public Identity Isolated from Private /users) ----
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email == 'realmarkdavidnazareno@gmail.com';
+    }
+
     function isVerifiedMember() {
       return isSignedIn()
         && (request.auth.token.email_verified == true || ('phone_number' in request.auth.token));
+    }
+
+    function isValidVerifiedBadge(data, userId) {
+      return data.keys().hasAll(['ownerId', 'badgeType', 'grantedBy', 'grantedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'badgeType', 'grantedBy', 'note', 'grantedAt',
+          'customLabel', 'customIcon', 'customColor', 'badgeStyle'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.badgeType in [
+          'green', 'cinnamoroll', 'anime', 'sakura', 'crown', 'cat',
+          'star', 'cyber', 'ocean', 'fire', 'sparkle', 'custom'
+        ]
+        && (!('customLabel' in data) || (data.customLabel is string && data.customLabel.size() <= 28))
+        && (!('customIcon' in data) || (data.customIcon is string && data.customIcon.size() <= 16))
+        && (!('customColor' in data) || (data.customColor is string && data.customColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (!('badgeStyle' in data) || (data.badgeStyle == 'icon' || data.badgeStyle == 'pill'))
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.grantedAt is timestamp;
+    }
+
+    function isSafePromoUrl(val) {
+      return val is string
+        && val.size() <= 500
+        && (
+          val == ''
+          || val.matches('^https://.*$')
+          || val.matches('^/api/social/media/[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp|mp4|webm|mov)$')
+        );
+    }
+
+    function isValidAdminPromoItem(data) {
+      return data.keys().hasAll([
+          'kind', 'title', 'placement', 'active', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'kind', 'title', 'description', 'sponsorLabel', 'mediaUrl', 'thumbnailUrl',
+          'linkUrl', 'ctaLabel', 'durationLabel', 'accentColor', 'placement', 'active',
+          'sortOrder', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && (data.kind == 'ad' || data.kind == 'video_showcase')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && (!('sponsorLabel' in data) || (data.sponsorLabel is string && data.sponsorLabel.size() <= 40))
+        && (!('mediaUrl' in data) || isSafePromoUrl(data.mediaUrl))
+        && (!('thumbnailUrl' in data) || isSafePromoUrl(data.thumbnailUrl))
+        && (!('linkUrl' in data) || isSafePromoUrl(data.linkUrl))
+        && (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 28))
+        && (!('durationLabel' in data) || (data.durationLabel is string && data.durationLabel.size() <= 16))
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (data.placement == 'community' || data.placement == 'dashboard' || data.placement == 'both')
+        && data.active is bool
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 9999
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidSocialPhoto(val) {
@@ -641,7 +813,8 @@ service cloud.firestore {
     function isValidSocialReport(data, reporterUid) {
       return data.keys().hasAll(['reporterId', 'targetType', 'targetId', 'reason', 'createdAt'])
         && data.keys().hasOnly([
-          'reporterId', 'targetType', 'targetId', 'targetUserId', 'reason', 'details', 'createdAt'
+          'reporterId', 'targetType', 'targetId', 'targetUserId', 'reason', 'details',
+          'status', 'resolutionNote', 'resolvedBy', 'resolvedAt', 'createdAt'
         ])
         && data.reporterId is string && data.reporterId == reporterUid
         && (data.targetType == 'post' || data.targetType == 'user')
@@ -655,6 +828,10 @@ service cloud.firestore {
           || data.reason == 'other'
         )
         && (!('details' in data) || (data.details is string && data.details.size() <= 500))
+        && (!('status' in data) || (data.status == 'open' || data.status == 'resolved' || data.status == 'dismissed'))
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 400))
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 128))
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp)
         && data.createdAt is timestamp;
     }
 
@@ -686,6 +863,7 @@ service cloud.firestore {
           'nicknameA', 'nicknameB', 'chatTheme',
           'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageMediaType', 'pinnedMessageSenderId',
           'ghostedByA', 'ghostedByB',
+          'activeCallId', 'activeCallMode', 'activeCallBy', 'activeCallByName', 'activeCallStatus',
           'lastMessage', 'lastSenderId', 'createdAt', 'updatedAt'
         ])
         && data.participantA is string && isValidId(data.participantA)
@@ -706,10 +884,56 @@ service cloud.firestore {
         && (!('pinnedMessageSenderId' in data) || (data.pinnedMessageSenderId is string && data.pinnedMessageSenderId.size() <= 128))
         && (!('ghostedByA' in data) || data.ghostedByA is bool)
         && (!('ghostedByB' in data) || data.ghostedByB is bool)
+        && (!('activeCallId' in data) || (data.activeCallId is string && data.activeCallId.size() <= 128))
+        && (!('activeCallMode' in data) || (data.activeCallMode == 'audio' || data.activeCallMode == 'video'))
+        && (!('activeCallBy' in data) || (data.activeCallBy is string && data.activeCallBy.size() <= 128))
+        && (!('activeCallByName' in data) || (data.activeCallByName is string && data.activeCallByName.size() <= 80))
+        && (!('activeCallStatus' in data) || (data.activeCallStatus == 'idle' || data.activeCallStatus == 'ringing' || data.activeCallStatus == 'active'))
         && data.lastMessage is string && data.lastMessage.size() <= 240
         && data.lastSenderId is string && (data.lastSenderId == data.participantA || data.lastSenderId == data.participantB)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidConversationCall(data, convId) {
+      return data.keys().hasAll([
+          'convId', 'callerId', 'calleeId', 'callerName', 'mode',
+          'status', 'offerSdp', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'convId', 'callerId', 'calleeId', 'callerName', 'callerPhotoUrl',
+          'mode', 'status', 'offerSdp', 'answerSdp',
+          'callerMicMuted', 'calleeMicMuted', 'callerCamOff', 'calleeCamOff',
+          'endedBy', 'endedReason', 'createdAt', 'updatedAt'
+        ])
+        && data.convId is string && data.convId == convId
+        && data.callerId is string && isValidId(data.callerId)
+        && data.calleeId is string && isValidId(data.calleeId)
+        && data.callerId != data.calleeId
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80
+        && (!('callerPhotoUrl' in data) || isValidSocialPhoto(data.callerPhotoUrl))
+        && (data.mode == 'audio' || data.mode == 'video')
+        && (data.status == 'ringing' || data.status == 'active' || data.status == 'ended' || data.status == 'declined' || data.status == 'missed')
+        && data.offerSdp is string && data.offerSdp.size() >= 1 && data.offerSdp.size() <= 24000
+        && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 24000))
+        && (!('callerMicMuted' in data) || data.callerMicMuted is bool)
+        && (!('calleeMicMuted' in data) || data.calleeMicMuted is bool)
+        && (!('callerCamOff' in data) || data.callerCamOff is bool)
+        && (!('calleeCamOff' in data) || data.calleeCamOff is bool)
+        && (!('endedBy' in data) || (data.endedBy is string && data.endedBy.size() <= 128))
+        && (!('endedReason' in data) || (data.endedReason is string && data.endedReason.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallIceCandidate(data, ownerUid) {
+      return data.keys().hasAll(['ownerId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.ownerId is string && data.ownerId == ownerUid
+        && data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2000
+        && data.sdpMid is string && data.sdpMid.size() <= 64
+        && data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32
+        && data.createdAt is timestamp;
     }
 
     function isConvParticipant(data) {
@@ -759,6 +983,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'name', 'topic', 'memberIds', 'chatTheme',
           'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageMediaType', 'pinnedMessageSenderId',
+          'activeCallId', 'activeCallMode', 'activeCallBy', 'activeCallByName', 'activeCallStatus',
           'lastMessage', 'lastSenderId', 'lastSenderName', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
@@ -774,11 +999,56 @@ service cloud.firestore {
         && (!('pinnedMessageText' in data) || (data.pinnedMessageText is string && data.pinnedMessageText.size() <= 240))
         && (!('pinnedMessageMediaType' in data) || (data.pinnedMessageMediaType == 'none' || data.pinnedMessageMediaType == 'image' || data.pinnedMessageMediaType == 'video' || data.pinnedMessageMediaType == 'file' || data.pinnedMessageMediaType == 'sticker'))
         && (!('pinnedMessageSenderId' in data) || (data.pinnedMessageSenderId is string && data.pinnedMessageSenderId.size() <= 128))
+        && (!('activeCallId' in data) || (data.activeCallId is string && data.activeCallId.size() <= 128))
+        && (!('activeCallMode' in data) || (data.activeCallMode == 'audio' || data.activeCallMode == 'video'))
+        && (!('activeCallBy' in data) || (data.activeCallBy is string && data.activeCallBy.size() <= 128))
+        && (!('activeCallByName' in data) || (data.activeCallByName is string && data.activeCallByName.size() <= 80))
+        && (!('activeCallStatus' in data) || (data.activeCallStatus == 'idle' || data.activeCallStatus == 'active'))
         && data.lastMessage is string && data.lastMessage.size() <= 240
         && data.lastSenderId is string && isValidId(data.lastSenderId)
         && (!('lastSenderName' in data) || (data.lastSenderName is string && data.lastSenderName.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupForumCall(data, forumId) {
+      return data.keys().hasAll(['forumId', 'hostId', 'hostName', 'mode', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['forumId', 'hostId', 'hostName', 'mode', 'status', 'createdAt', 'updatedAt'])
+        && data.forumId is string && data.forumId == forumId
+        && data.hostId is string && isValidId(data.hostId)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && (data.mode == 'audio' || data.mode == 'video')
+        && (data.status == 'active' || data.status == 'ended')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupCallParticipant(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'micMuted', 'camOff', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'avatarPreset', 'micMuted', 'camOff', 'joinedAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || isValidSocialPhoto(data.photoUrl))
+        && (!('avatarPreset' in data) || (data.avatarPreset is string && data.avatarPreset.size() <= 30))
+        && data.micMuted is bool
+        && data.camOff is bool
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupCallSignal(data, senderUid, forumId) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'type', 'createdAt'])
+        && data.keys().hasOnly(['fromUid', 'toUid', 'type', 'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.fromUid is string && data.fromUid == senderUid
+        && data.toUid is string && isValidId(data.toUid)
+        && data.toUid != senderUid
+        && data.toUid in forumDoc(forumId).data.memberIds
+        && (data.type == 'offer' || data.type == 'answer' || data.type == 'candidate')
+        && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 24000))
+        && (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 2000))
+        && (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32))
+        && data.createdAt is timestamp;
     }
 
     function isValidGroupForumMessage(data, senderId) {
@@ -871,12 +1141,13 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['expiresAtMs', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedMember()
+      allow delete: if (isVerifiedMember()
         && isValidId(postId)
         && (
           existing().ownerId == request.auth.uid
           || ('wallOwnerId' in existing() && existing().wallOwnerId == request.auth.uid)
-        );
+        ))
+        || (isAdmin() && isValidId(postId));
 
       match /likes/{likerUid} {
         allow get, list: if isVerifiedMember() && isValidId(postId);
@@ -901,13 +1172,14 @@ service cloud.firestore {
           && isValidPostComment(incoming(), request.auth.uid)
           && incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isVerifiedMember()
+        allow delete: if (isVerifiedMember()
           && isValidId(postId)
           && isValidId(commentId)
           && (
             existing().ownerId == request.auth.uid
             || get(/databases/$(database)/documents/socialPosts/$(postId)).data.ownerId == request.auth.uid
-          );
+          ))
+          || (isAdmin() && isValidId(postId) && isValidId(commentId));
       }
     }
 
@@ -955,6 +1227,12 @@ service cloud.firestore {
               || (
                 request.auth.uid == existing().participantB
                 && incoming().diff(existing()).affectedKeys().hasOnly(['ghostedByB', 'updatedAt'])
+              )
+              || (
+                isConvNotGhosted(existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'activeCallId', 'activeCallMode', 'activeCallBy', 'activeCallByName', 'activeCallStatus', 'updatedAt'
+                ])
               )
             )
           )
@@ -1010,6 +1288,96 @@ service cloud.firestore {
           )
           && existing().ownerId == request.auth.uid;
       }
+
+      match /calls/{callId} {
+        allow get, list: if isValidId(convId)
+          && isVerifiedMember()
+          && (
+            convDoc(convId).data.participantA == request.auth.uid
+            || convDoc(convId).data.participantB == request.auth.uid
+          );
+        allow create: if isValidId(convId)
+          && isValidId(callId)
+          && isVerifiedMember()
+          && (
+            convDoc(convId).data.participantA == request.auth.uid
+            || convDoc(convId).data.participantB == request.auth.uid
+          )
+          && isConvNotGhosted(convDoc(convId).data)
+          && isValidConversationCall(incoming(), convId)
+          && incoming().callerId == request.auth.uid
+          && (
+            incoming().calleeId == convDoc(convId).data.participantA
+            || incoming().calleeId == convDoc(convId).data.participantB
+          )
+          && incoming().status == 'ringing'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(convId)
+          && isValidId(callId)
+          && isVerifiedMember()
+          && (
+            convDoc(convId).data.participantA == request.auth.uid
+            || convDoc(convId).data.participantB == request.auth.uid
+          )
+          && (existing().status == 'ringing' || existing().status == 'active')
+          && isValidConversationCall(incoming(), convId)
+          && incoming().convId == existing().convId
+          && incoming().callerId == existing().callerId
+          && incoming().calleeId == existing().calleeId
+          && incoming().mode == existing().mode
+          && incoming().offerSdp == existing().offerSdp
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              request.auth.uid == existing().calleeId
+              && existing().status == 'ringing'
+              && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt'])
+            )
+            || (
+              (incoming().status == 'ended' || incoming().status == 'declined' || incoming().status == 'missed')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'endedReason', 'updatedAt'])
+            )
+            || (
+              request.auth.uid == existing().callerId
+              && existing().status == 'active'
+              && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['callerMicMuted', 'callerCamOff', 'updatedAt'])
+            )
+            || (
+              request.auth.uid == existing().calleeId
+              && existing().status == 'active'
+              && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['calleeMicMuted', 'calleeCamOff', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+
+        match /candidates/{candidateId} {
+          allow get, list: if isValidId(convId)
+            && isValidId(callId)
+            && isVerifiedMember()
+            && (
+              convDoc(convId).data.participantA == request.auth.uid
+              || convDoc(convId).data.participantB == request.auth.uid
+            );
+          allow create: if isValidId(convId)
+            && isValidId(callId)
+            && isValidId(candidateId)
+            && isVerifiedMember()
+            && (
+              convDoc(convId).data.participantA == request.auth.uid
+              || convDoc(convId).data.participantB == request.auth.uid
+            )
+            && exists(/databases/$(database)/documents/conversations/$(convId)/calls/$(callId))
+            && isValidCallIceCandidate(incoming(), request.auth.uid)
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
     }
 
     // ---- Member-Only Group Forums ----
@@ -1046,6 +1414,9 @@ service cloud.firestore {
               || incoming().diff(existing()).affectedKeys().hasOnly(['chatTheme', 'updatedAt'])
               || incoming().diff(existing()).affectedKeys().hasOnly([
                 'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageMediaType', 'pinnedMessageSenderId', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'activeCallId', 'activeCallMode', 'activeCallBy', 'activeCallByName', 'activeCallStatus', 'updatedAt'
               ])
               || (
                 existing().ownerId == request.auth.uid
@@ -1108,15 +1479,422 @@ service cloud.firestore {
             || forumDoc(forumId).data.ownerId == request.auth.uid
           );
       }
+
+      match /calls/{callId} {
+        allow get, list: if isValidId(forumId)
+          && isVerifiedMember()
+          && request.auth.uid in forumDoc(forumId).data.memberIds;
+        allow create: if isValidId(forumId)
+          && isValidId(callId)
+          && isVerifiedMember()
+          && request.auth.uid in forumDoc(forumId).data.memberIds
+          && isValidGroupForumCall(incoming(), forumId)
+          && incoming().hostId == request.auth.uid
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(forumId)
+          && isValidId(callId)
+          && isVerifiedMember()
+          && request.auth.uid in forumDoc(forumId).data.memberIds
+          && isValidGroupForumCall(incoming(), forumId)
+          && incoming().forumId == existing().forumId
+          && incoming().hostId == existing().hostId
+          && incoming().hostName == existing().hostName
+          && incoming().mode == existing().mode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().status == 'ended'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+
+        match /participants/{uid} {
+          allow get, list: if isValidId(forumId)
+            && isValidId(callId)
+            && isVerifiedMember()
+            && request.auth.uid in forumDoc(forumId).data.memberIds;
+          allow create: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(uid)
+            && isVerifiedOwner(uid)
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && exists(/databases/$(database)/documents/groupForums/$(forumId)/calls/$(callId))
+            && isValidGroupCallParticipant(incoming(), uid)
+            && incoming().joinedAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(uid)
+            && isVerifiedOwner(uid)
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && isValidGroupCallParticipant(incoming(), uid)
+            && incoming().uid == existing().uid
+            && incoming().joinedAt == existing().joinedAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'avatarPreset', 'micMuted', 'camOff', 'updatedAt'
+            ]);
+          allow delete: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(uid)
+            && isVerifiedOwner(uid)
+            && request.auth.uid in forumDoc(forumId).data.memberIds;
+        }
+
+        match /signals/{signalId} {
+          allow get: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(signalId)
+            && isVerifiedMember()
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+          allow list: if isValidId(forumId)
+            && isValidId(callId)
+            && isVerifiedMember()
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && existing().toUid == request.auth.uid;
+          allow create: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(signalId)
+            && isVerifiedMember()
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && exists(/databases/$(database)/documents/groupForums/$(forumId)/calls/$(callId))
+            && isValidGroupCallSignal(incoming(), request.auth.uid, forumId)
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(forumId)
+            && isValidId(callId)
+            && isValidId(signalId)
+            && isVerifiedMember()
+            && request.auth.uid in forumDoc(forumId).data.memberIds
+            && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+        }
+      }
     }
 
-    // ---- Write-Only Abuse & Safety Reports ----
+    // ---- Administrator-Managed Green Verified Badges ----
+    match /verifiedBadges/{userId} {
+      allow get, list: if isVerifiedMember();
+      allow create, update: if isAdmin()
+        && isValidId(userId)
+        && isValidVerifiedBadge(incoming(), userId)
+        && incoming().grantedAt == request.time;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // ---- Administrator-Managed Advertisements & Video Showcase ----
+    match /adminContent/{itemId} {
+      allow get, list: if isVerifiedMember();
+      allow create: if isAdmin()
+        && isValidId(itemId)
+        && isValidAdminPromoItem(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(itemId)
+        && isValidAdminPromoItem(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // ---- Abuse & Safety Reports (Members submit, Admin reviews & resolves) ----
     match /socialReports/{reportId} {
-      allow get, list, update, delete: if false;
+      allow get, list: if isAdmin();
       allow create: if isVerifiedMember()
         && isValidId(reportId)
         && isValidSocialReport(incoming(), request.auth.uid)
+        && (!('status' in incoming()) || incoming().status == 'open')
+        && !('resolvedBy' in incoming())
+        && !('resolvedAt' in incoming())
         && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && incoming().reporterId == existing().reporterId
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'resolvedBy', 'resolvedAt'
+        ])
+        && (incoming().status == 'open' || incoming().status == 'resolved' || incoming().status == 'dismissed')
+        && (!('resolutionNote' in incoming()) || (incoming().resolutionNote is string && incoming().resolutionNote.size() <= 400))
+        && (!('resolvedBy' in incoming()) || (incoming().resolvedBy is string && incoming().resolvedBy.size() <= 128))
+        && (!('resolvedAt' in incoming()) || incoming().resolvedAt == request.time);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // ---- Couples 365 Savings Challenge (Strict 2-Partner Isolation) ----
+    function isValidInviteCode(code) {
+      return code is string
+        && code.size() >= 6
+        && code.size() <= 12
+        && code.matches('^[A-Z0-9]{6,12}$');
+    }
+
+    function isValidChallengePlanMode(val) {
+      return val == 'classic' || val == 'fixed' || val == 'flexible';
+    }
+
+    function isValidChallengeStatus(val) {
+      return val == 'waiting' || val == 'active' || val == 'completed';
+    }
+
+    function isValidCoupleInvite(data, code) {
+      return data.keys().hasAll([
+          'inviteCode', 'ownerId', 'challengeId', 'title', 'partnerAName',
+          'currency', 'year', 'planMode', 'targetTotal', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteCode', 'ownerId', 'challengeId', 'title', 'partnerAName',
+          'currency', 'year', 'planMode', 'targetTotal', 'status', 'createdAt'
+        ])
+        && isValidInviteCode(code)
+        && data.inviteCode == code
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.challengeId is string && isValidId(data.challengeId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.partnerAName is string && data.partnerAName.size() >= 1 && data.partnerAName.size() <= 80
+        && isValidCurrency(data.currency)
+        && data.year is number && data.year >= 2024 && data.year <= 2035
+        && isValidChallengePlanMode(data.planMode)
+        && data.targetTotal is number && data.targetTotal > 0 && data.targetTotal <= 100000000
+        && (data.status == 'open' || data.status == 'claimed')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCoupleChallenge(data) {
+      return data.keys().hasAll([
+          'ownerId', 'partnerIds', 'partnerAName', 'title', 'year', 'currency',
+          'planMode', 'targetTotal', 'inviteCode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'partnerIds', 'partnerBId', 'partnerAName', 'partnerBName',
+          'partnerAPhoto', 'partnerBPhoto', 'title', 'motto', 'year', 'currency',
+          'planMode', 'fixedDailyAmount', 'targetTotal', 'inviteCode', 'status',
+          'lastDepositBy', 'lastDepositByName', 'lastDepositDay', 'lastDepositAmount',
+          'lastDepositDateLabel', 'lastDepositAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.partnerIds is list
+        && data.partnerIds.size() >= 1
+        && data.partnerIds.size() <= 2
+        && data.partnerIds[0] is string
+        && data.ownerId in data.partnerIds
+        && (!('partnerBId' in data) || (data.partnerBId is string && isValidId(data.partnerBId) && data.partnerBId != data.ownerId))
+        && data.partnerAName is string && data.partnerAName.size() >= 1 && data.partnerAName.size() <= 80
+        && (!('partnerBName' in data) || (data.partnerBName is string && data.partnerBName.size() <= 80))
+        && (!('partnerAPhoto' in data) || isValidSocialPhoto(data.partnerAPhoto))
+        && (!('partnerBPhoto' in data) || isValidSocialPhoto(data.partnerBPhoto))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && (!('motto' in data) || (data.motto is string && data.motto.size() <= 160))
+        && data.year is number && data.year >= 2024 && data.year <= 2035
+        && isValidCurrency(data.currency)
+        && isValidChallengePlanMode(data.planMode)
+        && (!('fixedDailyAmount' in data) || (data.fixedDailyAmount is number && data.fixedDailyAmount >= 0 && data.fixedDailyAmount <= 1000000))
+        && data.targetTotal is number && data.targetTotal > 0 && data.targetTotal <= 100000000
+        && isValidInviteCode(data.inviteCode)
+        && isValidChallengeStatus(data.status)
+        && (!('lastDepositBy' in data) || (data.lastDepositBy is string && isValidId(data.lastDepositBy)))
+        && (!('lastDepositByName' in data) || (data.lastDepositByName is string && data.lastDepositByName.size() <= 80))
+        && (!('lastDepositDay' in data) || (data.lastDepositDay is number && data.lastDepositDay >= 1 && data.lastDepositDay <= 366))
+        && (!('lastDepositAmount' in data) || (data.lastDepositAmount is number && data.lastDepositAmount >= 0 && data.lastDepositAmount <= 100000000))
+        && (!('lastDepositDateLabel' in data) || (data.lastDepositDateLabel is string && data.lastDepositDateLabel.size() <= 24))
+        && (!('lastDepositAtMs' in data) || (data.lastDepositAtMs is number && data.lastDepositAtMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupleEntry(data, challengeId, ownerUid) {
+      return data.keys().hasAll([
+          'challengeId', 'ownerId', 'ownerName', 'dayNumber',
+          'dateIso', 'dateLabel', 'amount', 'currency', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'challengeId', 'ownerId', 'ownerName', 'dayNumber',
+          'dateIso', 'dateLabel', 'amount', 'currency', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.challengeId is string && data.challengeId == challengeId
+        && data.ownerId is string && data.ownerId == ownerUid
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.dayNumber is number && data.dayNumber >= 1 && data.dayNumber <= 366
+        && isValidDateStr(data.dateIso)
+        && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 24
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && isValidCurrency(data.currency)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupleNotification(data, senderUid) {
+      return data.keys().hasAll([
+          'recipientUid', 'senderUid', 'senderName', 'challengeId',
+          'challengeTitle', 'type', 'currency', 'message', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientUid', 'senderUid', 'senderName', 'challengeId',
+          'challengeTitle', 'type', 'dayNumber', 'dateLabel', 'amount',
+          'currency', 'message', 'read', 'createdAt'
+        ])
+        && data.recipientUid is string && isValidId(data.recipientUid)
+        && data.senderUid is string && data.senderUid == senderUid
+        && data.recipientUid != senderUid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.challengeId is string && isValidId(data.challengeId)
+        && data.challengeTitle is string && data.challengeTitle.size() >= 1 && data.challengeTitle.size() <= 80
+        && (data.type == 'deposit' || data.type == 'nudge' || data.type == 'joined')
+        && (!('dayNumber' in data) || (data.dayNumber is number && data.dayNumber >= 1 && data.dayNumber <= 366))
+        && (!('dateLabel' in data) || (data.dateLabel is string && data.dateLabel.size() <= 24))
+        && (!('amount' in data) || (data.amount is number && data.amount >= 0 && data.amount <= 100000000))
+        && isValidCurrency(data.currency)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 240
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function coupleChallengeDoc(challengeId) {
+      return get(/databases/$(database)/documents/coupleChallenges/$(challengeId));
+    }
+
+    match /coupleInvites/{inviteCode} {
+      allow get: if isVerifiedMember() && isValidInviteCode(inviteCode);
+      allow list: if false;
+      allow create: if isVerifiedMember()
+        && isValidInviteCode(inviteCode)
+        && isValidCoupleInvite(incoming(), inviteCode)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedMember()
+        && isValidInviteCode(inviteCode)
+        && existing().status == 'open'
+        && existing().ownerId != request.auth.uid
+        && incoming().status == 'claimed'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isVerifiedMember()
+        && isValidInviteCode(inviteCode)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /coupleChallenges/{challengeId} {
+      allow get: if isVerifiedMember()
+        && isValidId(challengeId)
+        && request.auth.uid in existing().partnerIds;
+      allow list: if isVerifiedMember()
+        && request.auth.uid in existing().partnerIds;
+      allow create: if isVerifiedMember()
+        && isValidId(challengeId)
+        && isValidCoupleChallenge(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().partnerIds.size() == 1
+        && incoming().partnerIds[0] == request.auth.uid
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedMember()
+        && isValidId(challengeId)
+        && isValidCoupleChallenge(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().year == existing().year
+        && incoming().currency == existing().currency
+        && incoming().planMode == existing().planMode
+        && incoming().targetTotal == existing().targetTotal
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Partner B joining a waiting challenge via valid invite code
+          (
+            existing().status == 'waiting'
+            && existing().partnerIds.size() == 1
+            && !(request.auth.uid in existing().partnerIds)
+            && incoming().partnerIds.size() == 2
+            && existing().ownerId in incoming().partnerIds
+            && request.auth.uid in incoming().partnerIds
+            && incoming().partnerBId == request.auth.uid
+            && incoming().status == 'active'
+            && get(/databases/$(database)/documents/coupleInvites/$(existing().inviteCode)).data.status == 'open'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'partnerIds', 'partnerBId', 'partnerBName', 'partnerBPhoto', 'status', 'updatedAt'
+            ])
+          )
+          // Linked partner updating deposit summary, title/motto, or profile display info
+          || (
+            request.auth.uid in existing().partnerIds
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastDepositBy', 'lastDepositByName', 'lastDepositDay',
+                'lastDepositAmount', 'lastDepositDateLabel', 'lastDepositAtMs', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'motto', 'partnerAName', 'partnerBName', 'partnerAPhoto', 'partnerBPhoto', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerifiedMember()
+        && isValidId(challengeId)
+        && existing().ownerId == request.auth.uid;
+
+      match /entries/{entryId} {
+        allow get, list: if isVerifiedMember()
+          && isValidId(challengeId)
+          && request.auth.uid in coupleChallengeDoc(challengeId).data.partnerIds;
+        allow create: if isVerifiedMember()
+          && isValidId(challengeId)
+          && isValidId(entryId)
+          && request.auth.uid in coupleChallengeDoc(challengeId).data.partnerIds
+          && isValidCoupleEntry(incoming(), challengeId, request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedMember()
+          && isValidId(challengeId)
+          && isValidId(entryId)
+          && request.auth.uid in coupleChallengeDoc(challengeId).data.partnerIds
+          && existing().ownerId == request.auth.uid
+          && isValidCoupleEntry(incoming(), challengeId, existing().ownerId)
+          && incoming().challengeId == existing().challengeId
+          && incoming().ownerId == existing().ownerId
+          && incoming().dayNumber == existing().dayNumber
+          && incoming().dateIso == existing().dateIso
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'amount', 'note', 'ownerName', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedMember()
+          && isValidId(challengeId)
+          && isValidId(entryId)
+          && request.auth.uid in coupleChallengeDoc(challengeId).data.partnerIds
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    match /coupleNotifications/{notifId} {
+      allow get, list: if isVerifiedMember()
+        && existing().recipientUid == request.auth.uid;
+      allow create: if isVerifiedMember()
+        && isValidId(notifId)
+        && isValidCoupleNotification(incoming(), request.auth.uid)
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && request.auth.uid in coupleChallengeDoc(incoming().challengeId).data.partnerIds
+        && incoming().recipientUid in coupleChallengeDoc(incoming().challengeId).data.partnerIds;
+      allow update: if isVerifiedMember()
+        && isValidId(notifId)
+        && existing().recipientUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().read is bool;
+      allow delete: if isVerifiedMember()
+        && isValidId(notifId)
+        && existing().recipientUid == request.auth.uid;
     }
   }
 }

@@ -87,6 +87,33 @@
         "assistantAutoSpeak": {
           "type": "boolean"
         },
+        "journalBookTitle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "journalBookAuthor": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "journalCoverTheme": {
+          "type": "string",
+          "enum": ["espresso", "forest", "navy", "burgundy", "linen"]
+        },
+        "journalViewMode": {
+          "type": "string",
+          "enum": ["2d", "3d"]
+        },
+        "journalLockEnabled": {
+          "type": "boolean"
+        },
+        "journalPinHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "journalPinSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -291,6 +318,16 @@
           "type": "string",
           "maxLength": 500
         },
+        "visualType": {
+          "type": "string",
+          "enum": ["jar", "house", "car", "travel", "laptop", "ring", "education", "vault"],
+          "description": "Custom 3D goal model displayed for this savings goal."
+        },
+        "visualStyle": {
+          "type": "string",
+          "enum": ["classic", "modern", "luxe", "pastel"],
+          "description": "Curated 3D style preset applied to the selected goal shape."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -374,11 +411,45 @@
         },
         "mood": {
           "type": "string",
-          "enum": ["great", "good", "calm", "stressed", "grateful"]
+          "enum": ["great", "good", "calm", "stressed", "grateful", "other"]
+        },
+        "customMood": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "User-entered feeling label when mood is set to other."
         },
         "gratitude": {
           "type": "string",
           "maxLength": 600
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["none", "image", "video"],
+          "description": "Type of media attached to this journal page."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 350000,
+          "description": "Primary photo or video URL (https, /api/social/media/*, or bounded image data URL)."
+        },
+        "mediaUrls": {
+          "type": "array",
+          "description": "Up to 6 safe photo URLs attached to this journal page (only valid when mediaType is image).",
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "maxLength": 350000
+          }
+        },
+        "audioUrl": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional safe audio preview or uploaded song URL attached to this journal page."
+        },
+        "audioTitle": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional display title for the attached journal song."
         },
         "createdAt": {
           "type": "string",
@@ -591,12 +662,55 @@
         "pinnedMessageSenderId": { "type": "string", "maxLength": 128 },
         "ghostedByA": { "type": "boolean" },
         "ghostedByB": { "type": "boolean" },
+        "activeCallId": { "type": "string", "maxLength": 128 },
+        "activeCallMode": { "type": "string", "enum": ["audio", "video"] },
+        "activeCallBy": { "type": "string", "maxLength": 128 },
+        "activeCallByName": { "type": "string", "maxLength": 80 },
+        "activeCallStatus": { "type": "string", "enum": ["idle", "ringing", "active"] },
         "lastMessage": { "type": "string", "maxLength": 240 },
         "lastSenderId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["participantA", "participantB", "participantAName", "participantBName", "lastMessage", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "ConversationCall": {
+      "title": "ConversationCall",
+      "description": "WebRTC 1:1 audio or video call session inside a participant-only conversation.",
+      "type": "object",
+      "properties": {
+        "convId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "callerPhotoUrl": { "type": "string", "maxLength": 120000 },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "declined", "missed"] },
+        "offerSdp": { "type": "string", "maxLength": 24000 },
+        "answerSdp": { "type": "string", "maxLength": 24000 },
+        "callerMicMuted": { "type": "boolean" },
+        "calleeMicMuted": { "type": "boolean" },
+        "callerCamOff": { "type": "boolean" },
+        "calleeCamOff": { "type": "boolean" },
+        "endedBy": { "type": "string", "maxLength": 128 },
+        "endedReason": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["convId", "callerId", "calleeId", "callerName", "mode", "status", "offerSdp", "createdAt", "updatedAt"]
+    },
+    "ConversationCallCandidate": {
+      "title": "ConversationCallCandidate",
+      "description": "WebRTC ICE signaling candidate scoped to a 1:1 call participant.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidate": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
     },
     "ChatMessage": {
       "title": "ChatMessage",
@@ -617,7 +731,7 @@
     },
     "SocialReport": {
       "title": "SocialReport",
-      "description": "Write-only abuse or inappropriate content report submitted by a verified member.",
+      "description": "Abuse, safety, or problem report submitted by a verified member and reviewed by the administrator.",
       "type": "object",
       "properties": {
         "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -626,9 +740,57 @@
         "targetUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "reason": { "type": "string", "enum": ["harassment", "spam", "inappropriate", "impersonation", "other"] },
         "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 400 },
+        "resolvedBy": { "type": "string", "maxLength": 128 },
+        "resolvedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "targetType", "targetId", "reason", "createdAt"]
+    },
+    "VerifiedBadge": {
+      "title": "VerifiedBadge",
+      "description": "Admin-assigned customizable verification & creative badges for community accounts (Cinnamoroll, Anime, Sakura, Neko, Crown, Cyber, Ocean, Fire, Sparkle, Green Verified, or Custom).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "badgeType": {
+          "type": "string",
+          "enum": ["green", "cinnamoroll", "anime", "sakura", "crown", "cat", "star", "cyber", "ocean", "fire", "sparkle", "custom"]
+        },
+        "customLabel": { "type": "string", "maxLength": 28 },
+        "customIcon": { "type": "string", "maxLength": 16 },
+        "customColor": { "type": "string", "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "badgeStyle": { "type": "string", "enum": ["icon", "pill"] },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "badgeType", "grantedBy", "grantedAt"]
+    },
+    "AdminPromoItem": {
+      "title": "AdminPromoItem",
+      "description": "Admin-managed advertisement banners and video showcase entries displayed only when enabled.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["ad", "video_showcase"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "sponsorLabel": { "type": "string", "maxLength": 40 },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "ctaLabel": { "type": "string", "maxLength": 28 },
+        "durationLabel": { "type": "string", "maxLength": 16 },
+        "accentColor": { "type": "string", "maxLength": 7, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "placement": { "type": "string", "enum": ["community", "dashboard", "both"] },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "title", "placement", "active", "sortOrder", "createdBy", "createdAt", "updatedAt"]
     },
     "GroupForum": {
       "title": "GroupForum",
@@ -644,6 +806,11 @@
         "pinnedMessageText": { "type": "string", "maxLength": 240 },
         "pinnedMessageMediaType": { "type": "string", "enum": ["none", "image", "video", "file", "sticker"] },
         "pinnedMessageSenderId": { "type": "string", "maxLength": 128 },
+        "activeCallId": { "type": "string", "maxLength": 128 },
+        "activeCallMode": { "type": "string", "enum": ["audio", "video"] },
+        "activeCallBy": { "type": "string", "maxLength": 128 },
+        "activeCallByName": { "type": "string", "maxLength": 80 },
+        "activeCallStatus": { "type": "string", "enum": ["idle", "active"] },
         "lastMessage": { "type": "string", "maxLength": 240 },
         "lastSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "lastSenderName": { "type": "string", "maxLength": 80 },
@@ -651,6 +818,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "name", "memberIds", "lastMessage", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "GroupForumCall": {
+      "title": "GroupForumCall",
+      "description": "Active or ended multi-member audio/video call room hosted inside a Group Forum.",
+      "type": "object",
+      "properties": {
+        "forumId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["forumId", "hostId", "hostName", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "GroupForumCallParticipant": {
+      "title": "GroupForumCallParticipant",
+      "description": "Presence and local audio/video mute state of a participant in a Group Forum call.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "avatarPreset": { "type": "string", "maxLength": 30 },
+        "micMuted": { "type": "boolean" },
+        "camOff": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "micMuted", "camOff", "joinedAt", "updatedAt"]
+    },
+    "GroupForumCallSignal": {
+      "title": "GroupForumCallSignal",
+      "description": "Directed WebRTC offer/answer/ICE signaling message between two participants inside a Group Forum call.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["offer", "answer", "candidate"] },
+        "sdp": { "type": "string", "maxLength": 24000 },
+        "candidate": { "type": "string", "maxLength": 2000 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "type", "createdAt"]
     },
     "GroupForumMessage": {
       "title": "GroupForumMessage",
@@ -671,6 +885,132 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "senderName", "text", "mediaType", "mediaUrl", "createdAt"]
+    },
+    "LegalAgreement": {
+      "title": "LegalAgreement",
+      "description": "Immutable write-once record proving the user accepted a versioned Philippine-law Terms & Conditions and Data Privacy Notice after server-verified human verification.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agreementHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "termsAccepted": { "type": "boolean" },
+        "privacyAccepted": { "type": "boolean" },
+        "financialAndAntiBotAccepted": { "type": "boolean" },
+        "humanVerified": { "type": "boolean" },
+        "humanVerificationHash": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "humanChallengeKind": { "type": "string", "enum": ["code", "math"] },
+        "userAgentSummary": { "type": "string", "maxLength": 160 },
+        "locale": { "type": "string", "maxLength": 32 },
+        "locked": { "type": "boolean" },
+        "acceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "agreementHash",
+        "termsAccepted",
+        "privacyAccepted",
+        "financialAndAntiBotAccepted",
+        "humanVerified",
+        "humanVerificationHash",
+        "humanChallengeKind",
+        "userAgentSummary",
+        "locale",
+        "locked",
+        "acceptedAt"
+      ]
+    },
+    "CoupleChallengeInvite": {
+      "title": "CoupleChallengeInvite",
+      "description": "Secret uppercase invite code lookup document for joining a Couples 365 Savings Challenge.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 12, "pattern": "^[A-Z0-9]{6,12}$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "challengeId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "partnerAName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["NTD", "PHP"] },
+        "year": { "type": "number" },
+        "planMode": { "type": "string", "enum": ["classic", "fixed", "flexible"] },
+        "targetTotal": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "claimed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "ownerId", "challengeId", "title", "partnerAName", "currency", "year", "planMode", "targetTotal", "status", "createdAt"]
+    },
+    "CoupleChallenge": {
+      "title": "CoupleChallenge",
+      "description": "Shared 2-partner 365 savings challenge metadata scoped to partnerIds.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "partnerIds": { "type": "array" },
+        "partnerBId": { "type": "string", "maxLength": 128 },
+        "partnerAName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "partnerBName": { "type": "string", "maxLength": 80 },
+        "partnerAPhoto": { "type": "string", "maxLength": 120000 },
+        "partnerBPhoto": { "type": "string", "maxLength": 120000 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "motto": { "type": "string", "maxLength": 160 },
+        "year": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NTD", "PHP"] },
+        "planMode": { "type": "string", "enum": ["classic", "fixed", "flexible"] },
+        "fixedDailyAmount": { "type": "number" },
+        "targetTotal": { "type": "number" },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 12, "pattern": "^[A-Z0-9]{6,12}$" },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed"] },
+        "lastDepositBy": { "type": "string", "maxLength": 128 },
+        "lastDepositByName": { "type": "string", "maxLength": 80 },
+        "lastDepositDay": { "type": "number" },
+        "lastDepositAmount": { "type": "number" },
+        "lastDepositDateLabel": { "type": "string", "maxLength": 24 },
+        "lastDepositAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "partnerIds", "partnerAName", "title", "year", "currency", "planMode", "targetTotal", "inviteCode", "status", "createdAt", "updatedAt"]
+    },
+    "CoupleChallengeEntry": {
+      "title": "CoupleChallengeEntry",
+      "description": "Individual daily deposit logged by a partner inside a Couples 365 Challenge.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dayNumber": { "type": "number" },
+        "dateIso": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dateLabel": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NTD", "PHP"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "ownerId", "ownerName", "dayNumber", "dateIso", "dateLabel", "amount", "currency", "createdAt", "updatedAt"]
+    },
+    "CoupleNotification": {
+      "title": "CoupleNotification",
+      "description": "Partner notification created on deposit, challenge join, or reminder nudge.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "challengeId": { "type": "string", "maxLength": 128 },
+        "challengeTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["deposit", "nudge", "joined"] },
+        "dayNumber": { "type": "number" },
+        "dateLabel": { "type": "string", "maxLength": 24 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NTD", "PHP"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "senderUid", "senderName", "challengeId", "challengeTitle", "type", "currency", "message", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -738,9 +1078,21 @@
       "schema": { "$ref": "ChatMessage" },
       "description": "Participant-only real-time direct messages."
     },
+    "/conversations/{convId}/calls/{callId}": {
+      "schema": { "$ref": "ConversationCall" },
+      "description": "Participant-only 1:1 WebRTC voice and video call signaling documents."
+    },
+    "/conversations/{convId}/calls/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "ConversationCallCandidate" },
+      "description": "Participant-only trickle ICE candidates for active 1:1 WebRTC calls."
+    },
     "/socialReports/{reportId}": {
       "schema": { "$ref": "SocialReport" },
-      "description": "Write-only abuse and safety reports."
+      "description": "Abuse and safety reports submitted by verified members and reviewed by the administrator."
+    },
+    "/verifiedBadges/{userId}": {
+      "schema": { "$ref": "VerifiedBadge" },
+      "description": "Admin-managed green verification badges displayed on Community profiles, posts, and chats."
     },
     "/groupForums/{forumId}": {
       "schema": { "$ref": "GroupForum" },
@@ -749,6 +1101,42 @@
     "/groupForums/{forumId}/messages/{messageId}": {
       "schema": { "$ref": "GroupForumMessage" },
       "description": "Member-only real-time messages inside a Group Forum."
+    },
+    "/groupForums/{forumId}/calls/{callId}": {
+      "schema": { "$ref": "GroupForumCall" },
+      "description": "Member-only multi-participant voice and video call sessions inside a Group Forum."
+    },
+    "/groupForums/{forumId}/calls/{callId}/participants/{uid}": {
+      "schema": { "$ref": "GroupForumCallParticipant" },
+      "description": "Active call participants and mute/camera state keyed by user UID."
+    },
+    "/groupForums/{forumId}/calls/{callId}/signals/{signalId}": {
+      "schema": { "$ref": "GroupForumCallSignal" },
+      "description": "Directed WebRTC SDP offers, answers, and ICE candidates between group call participants."
+    },
+    "/adminContent/{itemId}": {
+      "schema": { "$ref": "AdminPromoItem" },
+      "description": "Admin-managed advertisements and video showcase items readable by verified members and editable only by the administrator."
+    },
+    "/users/{userId}/legalAgreements/{versionId}": {
+      "schema": { "$ref": "LegalAgreement" },
+      "description": "Write-once, strictly immutable legal agreement acceptance records keyed by version ID (updates and deletes denied)."
+    },
+    "/coupleInvites/{inviteCode}": {
+      "schema": { "$ref": "CoupleChallengeInvite" },
+      "description": "Invite lookup documents keyed by uppercase 6-12 char invite code for joining a shared Couples 365 Challenge (list denied)."
+    },
+    "/coupleChallenges/{challengeId}": {
+      "schema": { "$ref": "CoupleChallenge" },
+      "description": "Shared 2-partner 365 savings challenge metadata scoped strictly to its linked partnerIds."
+    },
+    "/coupleChallenges/{challengeId}/entries/{entryId}": {
+      "schema": { "$ref": "CoupleChallengeEntry" },
+      "description": "Daily deposit entries (1-366) scoped to the 2 challenge partners."
+    },
+    "/coupleNotifications/{notifId}": {
+      "schema": { "$ref": "CoupleNotification" },
+      "description": "Real-time partner deposit, join, and nudge notifications readable only by the recipient partner."
     }
   }
 }

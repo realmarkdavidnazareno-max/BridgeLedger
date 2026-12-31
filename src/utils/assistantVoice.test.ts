@@ -70,3 +70,13 @@ test('selectLockedVoice stays pinned to the previously selected voice', async ()
   );
   assert.equal(selectLockedVoice([], 'en-US', 'Daniel'), null);
 });
+
+test('resolveFreeVoice locks to Andrew and sanitizeTextForSsml removes XML breakers', async () => {
+  const { FREE_VOICE_OPTIONS, resolveFreeVoice, sanitizeTextForSsml } = await import('./assistantVoice');
+  assert.equal(FREE_VOICE_OPTIONS.length, 1);
+  assert.equal(resolveFreeVoice(undefined).id, 'andrew');
+  assert.equal(resolveFreeVoice('ava').edgeVoice, 'en-US-AndrewNeural');
+  assert.equal(resolveFreeVoice('unknown').id, 'andrew');
+  assert.equal(sanitizeTextForSsml('NTD & PHP <save> now'), 'NTD and PHP save now');
+});
+

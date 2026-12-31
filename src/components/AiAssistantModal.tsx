@@ -20,6 +20,8 @@ import { parseLocalFinanceInput } from '../utils/nlpParser';
 import {
   cleanTextForSpeech,
   computeSyncedRevealLength,
+  DEFAULT_FREE_VOICE_ID,
+  detectSpeechLocale,
   GENTLE_MALE_TTS_CONFIG,
   selectLockedVoice,
   SILENT_WAV_DATA_URI,
@@ -65,8 +67,10 @@ const STARTER_PROMPTS = [
 ];
 
 const VOICE_LANGS = [
+  { code: 'auto', label: 'Auto' },
   { code: 'en-US', label: 'EN' },
-  { code: 'en-PH', label: 'EN-PH' },
+  { code: 'fil-PH', label: 'Filipino' },
+  { code: 'ceb-PH', label: 'Bisaya' },
   { code: 'zh-TW', label: '中文' },
 ] as const;
 
@@ -135,7 +139,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const [nameDraft, setNameDraft] = useState(assistantName);
 
   // Voice input & speech synthesis state
-  const [voiceLang, setVoiceLang] = useState<string>('en-US');
+  const [voiceLang, setVoiceLang] = useState<string>('auto');
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -367,17 +371,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
       try {
         window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(cleaned);
+        const detectedLocale = detectSpeechLocale(cleaned, voiceLang);
         const voices = window.speechSynthesis.getVoices();
-        const pinnedName = lockedFallbackVoiceRef.current[voiceLang] ?? null;
-        const gentleMale = selectLockedVoice(voices, voiceLang, pinnedName);
-        if (gentleMale) {
-          lockedFallbackVoiceRef.current[voiceLang] = gentleMale.name;
-          utterance.voice = gentleMale;
-          utterance.lang = gentleMale.lang;
-        } else {
-          utterance.lang = voiceLang;
+        const pinnedName = lockedFallbackVoiceRef.current[detectedLocale] ?? null;
+        const gentleMale = selectLockedVoice(voices, detectedLocale, pinnedName, cleaned);
+        if (!gentleMale) {
+          // Skip device speech rather than falling back to an unintended Indian-accent voice
+          opts?.onStart?.();
+          setSpeakingMsgId(null);
+          setSyncReveal(null);
+          return;
         }
+        lockedFallbackVoiceRef.current[detectedLocale] = gentleMale.name;
+        const utterance = new SpeechSynthesisUtterance(cleaned);
+        utterance.voice = gentleMale;
+        utterance.lang = gentleMale.lang;
         utterance.rate = GENTLE_MALE_TTS_CONFIG.fallbackRate;
         utterance.pitch = GENTLE_MALE_TTS_CONFIG.fallbackPitch;
 
@@ -529,7 +537,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       setSpeakingMsgId(msgId);
 
       // Instant replay when we already generated audio for this bubble
-      const cachedUrl = audioCacheRef.current.get(msgId);
+      const cacheKey = `${DEFAULT_FREE_VOICE_ID}:${msgId}`;
+      const cachedUrl = audioCacheRef.current.get(cacheKey);
       if (cachedUrl) {
         void playAudioUrl(cachedUrl, msgId).then((played) => {
           if (!played) speakWithWebFallback(cleaned, msgId);
@@ -546,12 +555,19 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       ttsAbortRef.current = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), 14000);
 
+      const targetLocale = detectSpeechLocale(cleaned, voiceLang);
+      const voiceIdForLocale =
+        targetLocale === 'fil-PH'
+          ? 'angelo'
+          : targetLocale === 'zh-TW'
+            ? 'yunxi'
+            : DEFAULT_FREE_VOICE_ID;
       void (async () => {
         try {
           const res = await fetch('/api/ai/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: cleaned, lang: voiceLang }),
+            body: JSON.stringify({ text: cleaned, lang: targetLocale, voiceId: voiceIdForLocale }),
             signal: controller.signal,
           });
           window.clearTimeout(timeoutId);
@@ -560,8 +576,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           if (controller.signal.aborted) return;
           if (!data.audioBase64) throw new Error('Empty audio payload');
 
-          const objectUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
-          audioCacheRef.current.set(msgId, objectUrl);
+          const objectUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/mpeg');
+          audioCacheRef.current.set(cacheKey, objectUrl);
 
           const played = await playAudioUrl(objectUrl, msgId);
           if (!played && !controller.signal.aborted) {
@@ -569,10 +585,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           }
         } catch {
           window.clearTimeout(timeoutId);
-          if (controller.signal.aborted && ttsAbortRef.current === controller) {
-            speakWithWebFallback(cleaned, msgId);
-            return;
-          }
           if (controller.signal.aborted) return;
           speakWithWebFallback(cleaned, msgId);
         } finally {
@@ -1005,7 +1017,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
     const historyPayload = messages
       .filter((m) => !m.isError)
-      .slice(-8)
+      .slice(-30)
       .map((m) => ({ role: m.role, text: m.text }));
 
     setMessages((prev) => [...prev, userMsg]);
@@ -1015,49 +1027,117 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       unlockAudioForGesture();
     }
 
+    // Build rich, compact financial context so Devey answers smartly with exact personal numbers
+    const monthTxs = state.transactions
+      .filter((t) => t.date.startsWith(state.activeMonth))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const categoryTotals = new Map<string, { category: string; currency: string; total: number }>();
+    for (const tx of monthTxs) {
+      if (tx.type !== 'expense') continue;
+      const key = `${tx.currency}:${tx.category}`;
+      const existing = categoryTotals.get(key);
+      if (existing) {
+        existing.total += tx.amount;
+      } else {
+        categoryTotals.set(key, { category: tx.category, currency: tx.currency, total: tx.amount });
+      }
+    }
+    const topCategories = Array.from(categoryTotals.values())
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 5);
+    const recentTransactions = monthTxs.slice(0, 8).map((t) => ({
+      title: t.title,
+      amount: t.amount,
+      currency: t.currency,
+      type: t.type,
+      category: t.category,
+      date: t.date,
+    }));
+    const upcomingBills = state.tasks
+      .filter((t) => !t.completed)
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+      .slice(0, 5)
+      .map((t) => ({
+        title: t.title,
+        amount: t.amount,
+        currency: t.currency,
+        dueDate: t.dueDate,
+      }));
+    const savingsRate =
+      metrics.ntdIncome > 0
+        ? Math.round(((metrics.ntdIncome - metrics.ntdExpense) / metrics.ntdIncome) * 100)
+        : 0;
+
+    const requestBody = JSON.stringify({
+      prompt: trimmed,
+      assistantName: displayName,
+      includeAudio: false,
+      lang: voiceLang,
+      voiceId: DEFAULT_FREE_VOICE_ID,
+      history: historyPayload,
+      context: {
+        activeMonth: state.activeMonth,
+        exchangeRate: state.fx.rate,
+        ntdIncome: metrics.ntdIncome,
+        ntdExpense: metrics.ntdExpense,
+        ntdBudget: state.budgets.ntdMonthlyBudget,
+        remainingNtdBudget: state.budgets.ntdMonthlyBudget - metrics.ntdExpense,
+        phpVaultTotal: metrics.totalPhpVaultBalance,
+        phpExpense: metrics.phpExpense,
+        phpBudget: state.budgets.phpMonthlyBudget,
+        remainingPhpBudget: state.budgets.phpMonthlyBudget - metrics.phpExpense,
+        remittedThisMonthNtd: metrics.ntdRemitted,
+        monthlyRemittanceTargetNtd: state.budgets.monthlyRemittanceTargetNtd,
+        savingsRate,
+        topCategories,
+        recentTransactions,
+        upcomingBills,
+        pendingBills,
+        goals: state.goals.map((g) => ({
+          id: g.id,
+          title: g.title,
+          currency: g.currency,
+          current: g.currentAmount,
+          target: g.targetAmount,
+          progressPct: g.targetAmount > 0 ? Math.round((g.currentAmount / g.targetAmount) * 100) : 0,
+        })),
+      },
+    });
+
     const chatController = new AbortController();
-    const chatTimeout = window.setTimeout(() => chatController.abort(), autoSpeak ? 24000 : 14000);
+    const chatTimeout = window.setTimeout(() => chatController.abort(), 16000);
     try {
-      const res = await fetch('/api/ai/assistant', {
+      let res = await fetch('/api/ai/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: chatController.signal,
-        body: JSON.stringify({
-          prompt: trimmed,
-          assistantName: displayName,
-          includeAudio: autoSpeak,
-          lang: voiceLang,
-          history: historyPayload,
-          context: {
-            activeMonth: state.activeMonth,
-            exchangeRate: state.fx.rate,
-            ntdIncome: metrics.ntdIncome,
-            ntdExpense: metrics.ntdExpense,
-            ntdBudget: state.budgets.ntdMonthlyBudget,
-            phpVaultTotal: metrics.totalPhpVaultBalance,
-            phpExpense: metrics.phpExpense,
-            phpBudget: state.budgets.phpMonthlyBudget,
-            pendingBills,
-            goals: state.goals.map((g) => ({
-              id: g.id,
-              title: g.title,
-              currency: g.currency,
-              current: g.currentAmount,
-              target: g.targetAmount,
-            })),
-          },
-        }),
+        body: requestBody,
       });
+
+      if (res.status === 429 || res.status === 502 || res.status === 503) {
+        await new Promise((r) => setTimeout(r, 550));
+        res = await fetch('/api/ai/assistant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: chatController.signal,
+          body: requestBody,
+        });
+      }
       window.clearTimeout(chatTimeout);
 
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      let data: {
         reply?: string;
         actions?: ParsedAiAction[];
         suggestions?: string[];
-        audioBase64?: string;
-        audioMimeType?: string;
+        speechLocale?: string;
         error?: string;
-      };
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = { error: 'Devey had trouble reaching the server just now. Please try again.' };
+      }
 
       const msgId = `a-${Date.now()}`;
       if (!res.ok) {
@@ -1069,12 +1149,14 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             id: msgId,
             role: 'assistant',
             text: offline.action
-              ? `${data.error || 'Live chat is temporarily unavailable.'} Good news — I still understood your entry offline! Tap Apply below to save it.`
-              : data.error || 'Could not reach AI Assistant right now. Try again in a moment.',
+              ? `${data.error || 'Hang on — my connection hiccuped for a second.'} I still caught your entry offline though! Tap Apply below to save it.`
+              : data.error || 'My connection hiccuped for a second. Try sending that again — I am right here!',
             timestamp: nowTimeLabel(),
             actions: offline.action ? [offline.action] : [],
             isError: !offline.action,
-            suggestions: offline.action ? undefined : ['Spent 120 NTD on lunch', 'Saved 2000 PHP'],
+            suggestions: offline.action
+              ? undefined
+              : ['Kamusta ang budget ko?', 'Pila na akong gastos?', 'How am I doing?'],
           },
         ]);
       } else {
@@ -1096,57 +1178,76 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           setMessages((prev) => [...prev, assistantMsg]);
         };
 
-        if (autoSpeak && data.audioBase64) {
-          // Bundled audio arrived with text — start voice first and reveal words in lockstep
-          const objectUrl = base64ToBlobUrl(data.audioBase64, data.audioMimeType || 'audio/wav');
-          audioCacheRef.current.set(msgId, objectUrl);
-          setSyncReveal({ msgId, length: computeSyncedRevealLength(replyText, 0.06) });
-          void playAudioUrl(objectUrl, msgId, {
-            syncText: replyText,
-            onStart: appendOnce,
-          }).then((played) => {
-            if (!played) {
-              appendOnce();
-              speakWithWebFallback(cleanTextForSpeech(replyText), msgId, {
-                syncText: replyText,
-              });
-            }
-          });
-        } else if (autoSpeak) {
-          // Inline audio was omitted (e.g. transient TTS latency) — retry /api/ai/tts once so Devey keeps the exact same voice
+        if (autoSpeak) {
+          // Hold displaying the message until Devey's voice starts playing so text reveals in sync with speech
           const cleaned = cleanTextForSpeech(replyText);
-          appendOnce();
+          const replyLocale = detectSpeechLocale(cleaned, data.speechLocale || voiceLang);
+          const voiceIdForReply =
+            replyLocale === 'fil-PH'
+              ? 'angelo'
+              : replyLocale === 'zh-TW'
+                ? 'yunxi'
+                : DEFAULT_FREE_VOICE_ID;
+          const revealSafetyTimer = window.setTimeout(() => {
+            appendOnce();
+          }, 4500);
+          const appendSynced = () => {
+            window.clearTimeout(revealSafetyTimer);
+            appendOnce();
+          };
           if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            speakWithWebFallback(cleaned, msgId, { syncText: replyText });
+            speakWithWebFallback(cleaned, msgId, {
+              syncText: replyText,
+              onStart: appendSynced,
+            });
           } else {
-            const retryCtrl = new AbortController();
-            ttsAbortRef.current = retryCtrl;
-            const retryTimer = window.setTimeout(() => retryCtrl.abort(), 14000);
+            const ttsCtrl = new AbortController();
+            ttsAbortRef.current = ttsCtrl;
+            const ttsTimer = window.setTimeout(() => ttsCtrl.abort(), 14000);
             void (async () => {
               try {
                 const ttsRes = await fetch('/api/ai/tts', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ text: cleaned, lang: voiceLang }),
-                  signal: retryCtrl.signal,
+                  body: JSON.stringify({ text: cleaned, lang: replyLocale, voiceId: voiceIdForReply }),
+                  signal: ttsCtrl.signal,
                 });
-                window.clearTimeout(retryTimer);
-                if (!ttsRes.ok) throw new Error('TTS retry failed');
+                window.clearTimeout(ttsTimer);
+                if (!ttsRes.ok) throw new Error('TTS request failed');
                 const ttsData = (await ttsRes.json()) as { audioBase64?: string; mimeType?: string };
-                if (retryCtrl.signal.aborted || !ttsData.audioBase64) return;
-                const objectUrl = base64ToBlobUrl(ttsData.audioBase64, ttsData.mimeType || 'audio/wav');
-                audioCacheRef.current.set(msgId, objectUrl);
-                const played = await playAudioUrl(objectUrl, msgId, { syncText: replyText });
-                if (!played && !retryCtrl.signal.aborted) {
-                  speakWithWebFallback(cleaned, msgId, { syncText: replyText });
+                if (ttsCtrl.signal.aborted || !ttsData.audioBase64) {
+                  appendSynced();
+                  return;
+                }
+                const objectUrl = base64ToBlobUrl(ttsData.audioBase64, ttsData.mimeType || 'audio/mpeg');
+                audioCacheRef.current.set(`${voiceIdForReply}:${msgId}`, objectUrl);
+                // Seed reveal length at start so the very first frame never flashes the full silent reply
+                setSyncReveal({ msgId, length: computeSyncedRevealLength(replyText, 0.05) });
+                const played = await playAudioUrl(objectUrl, msgId, {
+                  syncText: replyText,
+                  onStart: appendSynced,
+                });
+                if (!played && !ttsCtrl.signal.aborted) {
+                  speakWithWebFallback(cleaned, msgId, {
+                    syncText: replyText,
+                    onStart: appendSynced,
+                  });
                 }
               } catch {
-                window.clearTimeout(retryTimer);
-                if (retryCtrl.signal.aborted && ttsAbortRef.current !== retryCtrl) return;
-                speakWithWebFallback(cleaned, msgId, { syncText: replyText });
+                window.clearTimeout(ttsTimer);
+                if (ttsCtrl.signal.aborted) {
+                  appendSynced();
+                  return;
+                }
+                speakWithWebFallback(cleaned, msgId, {
+                  syncText: replyText,
+                  onStart: appendSynced,
+                });
               } finally {
-                window.clearTimeout(retryTimer);
-                if (ttsAbortRef.current === retryCtrl) ttsAbortRef.current = null;
+                window.clearTimeout(ttsTimer);
+                window.clearTimeout(revealSafetyTimer);
+                appendOnce();
+                if (ttsAbortRef.current === ttsCtrl) ttsAbortRef.current = null;
               }
             })();
           }
@@ -1158,8 +1259,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       const offline = parseLocalFinanceInput(trimmed, state.goals);
       const offlineMsgId = `a-${Date.now()}`;
       const offlineText = offline.action
-        ? 'Looks like you are offline right now, so I parsed your entry locally. Tap Apply below to save it!'
-        : 'Network unavailable right now. You can still type an expense or reminder and I will log it offline.';
+        ? 'Looks like your connection paused for a moment, so I logged your entry locally. Tap Apply below to save it!'
+        : "Sorry, my connection blinked for a second. Try asking me again — or type an expense and I'll save it offline!";
       const offlineMsg: ChatMessage = {
         id: offlineMsgId,
         role: 'assistant',
@@ -1170,7 +1271,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       };
       setAiLoading(false);
       setMessages((prev) => [...prev, offlineMsg]);
-      if (autoSpeak) {
+      // Only speak fallback via safe non-Indian neural/device voice
+      if (autoSpeak && typeof navigator !== 'undefined' && navigator.onLine) {
+        speakText(offlineText, offlineMsgId);
+      } else if (autoSpeak) {
         speakWithWebFallback(cleanTextForSpeech(offlineText), offlineMsgId, {
           syncText: offlineText,
         });
@@ -1330,7 +1434,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 aria-label={autoSpeak ? 'Mute Devey voice' : 'Unmute Devey voice'}
                 title={
                   autoSpeak
-                    ? 'Gentle male voice: On (tap to mute)'
+                    ? 'Free gentle voice: On (tap to mute)'
                     : 'Voice muted (tap to turn on)'
                 }
                 className={`p-2 rounded-xl transition-colors cursor-pointer ${

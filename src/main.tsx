@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -44,8 +45,25 @@ if (typeof document !== 'undefined') {
   document.addEventListener('wheel', preventWheelZoom, { passive: false });
 }
 
+const isStandaloneAdminRoute =
+  typeof window !== 'undefined' && /^\/admin(?:\.html)?(?:\/|$)/.test(window.location.pathname);
+
+const StandaloneAdminApp = lazy(() => import('./components/StandaloneAdminApp.tsx'));
+
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
+    {isStandaloneAdminRoute ? (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+            Loading Admin Console…
+          </div>
+        }
+      >
+        <StandaloneAdminApp />
+      </Suspense>
+    ) : (
+      <App />
+    )}
   </ErrorBoundary>
 );

@@ -9,8 +9,10 @@ import {
   ImagePlus,
   RefreshCw,
   RotateCcw,
+  Square,
   Trash2,
   Undo2,
+  Video,
   X,
   Zap,
   ZapOff,
@@ -43,12 +45,47 @@ interface CommunityCameraModalProps {
   initialLayoutMode?: boolean;
   /** Hide layout toggle for avatar/cover single-shot flows */
   allowLayoutMode?: boolean;
+  /** Allow switching to video recording mode (defaults to allowLayoutMode) */
+  allowVideo?: boolean;
   /** Show bottom POST · DAYLIFE · REEL switcher bar matching Instagram camera */
   showModeStrip?: boolean;
   activeMode?: SocialPostKind;
   onModeChange?: (mode: SocialPostKind) => void;
   onCapture: (file: File) => void;
   onClose: () => void;
+}
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 5;
+const ZOOM_PRESETS = [1, 2, 3, 5] as const;
+const MAX_VIDEO_SECONDS = 60;
+
+function clampZoom(value: number): number {
+  return Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value)) * 100) / 100;
+}
+
+function formatRecordingDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function pickSupportedVideoMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return 'video/webm';
+  }
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return '';
 }
 
 const LayoutModeIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
@@ -208,23 +245,50 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
   title = 'Take a photo',
   initialLayoutMode = false,
   allowLayoutMode = true,
+  allowVideo,
   showModeStrip = false,
   activeMode = 'post',
   onModeChange,
   onCapture,
   onClose,
 }) => {
+  const videoEnabled = allowVideo ?? allowLayoutMode;
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const slotPickerRef = useRef<HTMLInputElement>(null);
   const slotUrlsRef = useRef<Set<string>>(new Set());
 
+  // Video recording & zoom refs
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recChunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+  const recRafRef = useRef<number | null>(null);
+  const recCanvasStreamRef = useRef<MediaStream | null>(null);
+  const discardRecordingRef = useRef(false);
+  const digitalZoomRef = useRef(1);
+  const facingModeRef = useRef<'environment' | 'user'>('environment');
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [starting, setStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [flashOn, setFlashOn] = useState(false);
   const [screenFlashPulse, setScreenFlashPulse] = useState(false);
+
+  // Capture kind (photo vs video) & zoom state
+  const [captureKind, setCaptureKind] = useState<'photo' | 'video'>('photo');
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micMutedNote, setMicMutedNote] = useState(false);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [hwZoomCap, setHwZoomCap] = useState<{ supported: boolean; min: number; max: number }>({
+    supported: false,
+    min: 1,
+    max: 1,
+  });
+  const [hwZoomApplied, setHwZoomApplied] = useState(1);
 
   // Layout mode state
   const [layoutMode, setLayoutMode] = useState<boolean>(allowLayoutMode && initialLayoutMode);
@@ -235,11 +299,16 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
   const [targetPickSlotIdx, setTargetPickSlotIdx] = useState<number | null>(null);
   const [composing, setComposing] = useState(false);
 
-  // Single photo or composed final layout review
+  // Single photo, recorded video, or composed final layout review
   const [capturedUrl, setCapturedUrl] = useState<string | null>(null);
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
   const [capturedFromLayout, setCapturedFromLayout] = useState(false);
+  const [capturedIsVideo, setCapturedIsVideo] = useState(false);
   const [lastGalleryThumb, setLastGalleryThumb] = useState<string | null>(null);
+
+  const digitalZoom = Math.max(1, zoomLevel / Math.max(1, hwZoomApplied));
+  digitalZoomRef.current = digitalZoom;
+  facingModeRef.current = facingMode;
 
   const preset = getCameraLayoutPreset(presetId);
   const totalSlots = preset.slots.length;
@@ -260,6 +329,38 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
     slotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     slotUrlsRef.current.clear();
   }, []);
+
+  const cleanupRecordingArtifacts = useCallback(() => {
+    if (recTimerRef.current !== null) {
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (recRafRef.current !== null) {
+      window.cancelAnimationFrame(recRafRef.current);
+      recRafRef.current = null;
+    }
+    if (recCanvasStreamRef.current) {
+      recCanvasStreamRef.current.getVideoTracks().forEach((track) => track.stop());
+      recCanvasStreamRef.current = null;
+    }
+  }, []);
+
+  const abortActiveRecording = useCallback(() => {
+    discardRecordingRef.current = true;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore already-stopped recorder errors
+      }
+    }
+    recChunksRef.current = [];
+    cleanupRecordingArtifacts();
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, [cleanupRecordingArtifacts]);
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -284,32 +385,93 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
     }
   }, []);
 
+  const applyZoom = useCallback(
+    (rawNext: number) => {
+      const next = clampZoom(rawNext);
+      setZoomLevel(next);
+      const track = streamRef.current?.getVideoTracks?.()[0];
+      if (!track || !hwZoomCap.supported || typeof track.applyConstraints !== 'function') {
+        setHwZoomApplied(1);
+        return;
+      }
+      const hwTarget = Math.min(Math.max(next, hwZoomCap.min), hwZoomCap.max);
+      void track
+        .applyConstraints({
+          advanced: [{ zoom: hwTarget } as MediaTrackConstraintSet],
+        })
+        .then(() => {
+          setHwZoomApplied(hwTarget);
+        })
+        .catch(() => {
+          setHwZoomApplied(1);
+        });
+    },
+    [hwZoomCap]
+  );
+
   const startCamera = useCallback(
-    async (mode: 'environment' | 'user') => {
+    async (mode: 'environment' | 'user', needAudio: boolean) => {
       stopStream();
       setStarting(true);
       setCameraError(null);
+      setMicMutedNote(false);
+      setRecordingError(null);
+      setHwZoomCap({ supported: false, min: 1, max: 1 });
+      setHwZoomApplied(1);
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Live camera unavailable here. Tap any tile or + to add photos.');
+        setCameraError('Live camera unavailable here. Tap any tile or + to add media.');
         setStarting(false);
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: mode },
-            width: { ideal: 1280 },
-            height: { ideal: 1280 },
-          },
-          audio: false,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 1280 },
+              height: { ideal: 1280 },
+            },
+            audio: needAudio,
+          });
+        } catch (err) {
+          if (needAudio) {
+            // Gracefully fall back to video-only when mic permission is denied or unavailable
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: mode },
+                width: { ideal: 1280 },
+                height: { ideal: 1280 },
+              },
+              audio: false,
+            });
+            setMicMutedNote(true);
+          } else {
+            throw err;
+          }
+        }
         streamRef.current = stream;
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack && typeof vTrack.getCapabilities === 'function') {
+          try {
+            const caps = vTrack.getCapabilities() as { zoom?: { min?: number; max?: number } };
+            if (caps?.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+              setHwZoomCap({
+                supported: true,
+                min: Math.max(1, caps.zoom.min ?? 1),
+                max: caps.zoom.max,
+              });
+            }
+          } catch {
+            // Ignore devices where getCapabilities throws
+          }
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => undefined);
         }
       } catch {
-        setCameraError('Camera access blocked. Tap any tile or + to pick photos from your device.');
+        setCameraError('Camera access blocked. Tap any tile or + to pick from your device.');
       } finally {
         setStarting(false);
       }
@@ -320,12 +482,20 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
   // Sync initial layout mode when modal opens
   useEffect(() => {
     if (!open) {
+      abortActiveRecording();
       stopStream();
       if (capturedUrl) URL.revokeObjectURL(capturedUrl);
       revokeAllSlotUrls();
       setCapturedUrl(null);
       setCapturedFile(null);
       setCapturedFromLayout(false);
+      setCapturedIsVideo(false);
+      setCaptureKind('photo');
+      setZoomLevel(1);
+      setHwZoomCap({ supported: false, min: 1, max: 1 });
+      setHwZoomApplied(1);
+      setMicMutedNote(false);
+      setRecordingError(null);
       setSlots(resizeSlotsForPreset([], getCameraLayoutPreset('2x2').slots.length));
       setSelectedSlotIdx(null);
       setGridPickerOpen(false);
@@ -335,24 +505,48 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
       return;
     }
     setLayoutMode(allowLayoutMode && initialLayoutMode);
-  }, [open, allowLayoutMode, initialLayoutMode]);
+    if (allowLayoutMode && initialLayoutMode) {
+      setCaptureKind('photo');
+    }
+  }, [open, allowLayoutMode, initialLayoutMode, abortActiveRecording, stopStream, revokeAllSlotUrls]);
 
-  // Start/stop camera cleanly depending on modal state and whether review screen is open
+  // Start/stop camera cleanly depending on modal state, captureKind, and review screen
   useEffect(() => {
     if (!open || capturedUrl) {
+      abortActiveRecording();
       stopStream();
       return;
     }
     const shouldShowLiveVideo = !layoutMode || activeLiveSlotIdx !== -1;
     if (!shouldShowLiveVideo) {
+      abortActiveRecording();
       stopStream();
       return;
     }
-    void startCamera(facingMode);
+    const needAudio = videoEnabled && captureKind === 'video' && !layoutMode;
+    void startCamera(facingMode, needAudio);
     return () => {
+      abortActiveRecording();
       stopStream();
     };
-  }, [open, facingMode, capturedUrl, layoutMode, activeLiveSlotIdx, startCamera, stopStream]);
+  }, [
+    open,
+    facingMode,
+    capturedUrl,
+    layoutMode,
+    activeLiveSlotIdx,
+    captureKind,
+    videoEnabled,
+    startCamera,
+    stopStream,
+    abortActiveRecording,
+  ]);
+
+  // Reset zoom when flipping camera
+  useEffect(() => {
+    setZoomLevel(1);
+    setHwZoomApplied(1);
+  }, [facingMode]);
 
   // Re-attach active stream to <video> when moving to next layout slot
   useEffect(() => {
@@ -398,30 +592,44 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
   };
 
   const handleClose = () => {
+    abortActiveRecording();
     stopStream();
     if (capturedUrl) URL.revokeObjectURL(capturedUrl);
     revokeAllSlotUrls();
     setCapturedUrl(null);
     setCapturedFile(null);
     setCapturedFromLayout(false);
+    setCapturedIsVideo(false);
+    setCaptureKind('photo');
+    setZoomLevel(1);
+    setHwZoomApplied(1);
     setSelectedSlotIdx(null);
     setGridPickerOpen(false);
+    setRecordingError(null);
     onClose();
   };
 
   const captureFrameFromVideo = async (): Promise<SlotPhoto | null> => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return null;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const dz = Math.max(1, digitalZoomRef.current);
+    const sw = vw / dz;
+    const sh = vh / dz;
+    const sx = (vw - sw) / 2;
+    const sy = (vh - sh) / 2;
+
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = vw;
+    canvas.height = vh;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     if (facingMode === 'user') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
     );
@@ -439,15 +647,170 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
   };
 
   const handleExitOrToggleLayout = () => {
-    if (!allowLayoutMode) return;
+    if (!allowLayoutMode || isRecording) return;
     if (layoutMode) {
       setLayoutMode(false);
       setGridPickerOpen(false);
       setSelectedSlotIdx(null);
     } else {
+      setCaptureKind('photo');
       setLayoutMode(true);
       setSlots((prev) => resizeSlotsForPreset(prev, preset.slots.length));
     }
+  };
+
+  const handleSwitchCaptureKind = (nextKind: 'photo' | 'video') => {
+    if (!videoEnabled || isRecording || captureKind === nextKind) return;
+    setRecordingError(null);
+    if (nextKind === 'video' && layoutMode) {
+      setLayoutMode(false);
+      setGridPickerOpen(false);
+      setSelectedSlotIdx(null);
+    }
+    setCaptureKind(nextKind);
+  };
+
+  const stopVideoRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === 'inactive') return;
+    discardRecordingRef.current = false;
+    cleanupRecordingArtifacts();
+    setIsRecording(false);
+    try {
+      recorder.stop();
+    } catch {
+      setRecordingError('Could not finish saving the video.');
+    }
+  };
+
+  const startVideoRecording = () => {
+    const video = videoRef.current;
+    const rawStream = streamRef.current;
+    if (!video || !rawStream || isRecording) return;
+    if (typeof MediaRecorder === 'undefined') {
+      setRecordingError('Video recording is not supported in this browser.');
+      return;
+    }
+
+    setRecordingError(null);
+    discardRecordingRef.current = false;
+    recChunksRef.current = [];
+
+    // Use a live canvas stream when captureStream is supported so 1x-5x zoom and selfie mirror bake into video
+    let recordStream: MediaStream = rawStream;
+    const vw = video.videoWidth || 1280;
+    const vh = video.videoHeight || 720;
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(2, Math.round((vw * scale) / 2) * 2);
+    canvas.height = Math.max(2, Math.round((vh * scale) / 2) * 2);
+    const ctx = canvas.getContext('2d');
+
+    if (ctx && typeof canvas.captureStream === 'function') {
+      const drawFrame = () => {
+        const liveVideo = videoRef.current;
+        if (!liveVideo || liveVideo.readyState < 2) {
+          recRafRef.current = window.requestAnimationFrame(drawFrame);
+          return;
+        }
+        const liveW = liveVideo.videoWidth || vw;
+        const liveH = liveVideo.videoHeight || vh;
+        const dz = Math.max(1, digitalZoomRef.current);
+        const sw = liveW / dz;
+        const sh = liveH / dz;
+        const sx = (liveW - sw) / 2;
+        const sy = (liveH - sh) / 2;
+        ctx.save();
+        if (facingModeRef.current === 'user') {
+          ctx.translate(canvas.width, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(liveVideo, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        recRafRef.current = window.requestAnimationFrame(drawFrame);
+      };
+      drawFrame();
+
+      const canvasStream = canvas.captureStream(30);
+      recCanvasStreamRef.current = canvasStream;
+      const combinedTracks: MediaStreamTrack[] = [
+        ...canvasStream.getVideoTracks(),
+        ...rawStream.getAudioTracks(),
+      ];
+      recordStream = new MediaStream(combinedTracks);
+    }
+
+    const preferredMime = pickSupportedVideoMimeType();
+    let recorder: MediaRecorder;
+    try {
+      recorder = preferredMime
+        ? new MediaRecorder(recordStream, { mimeType: preferredMime, videoBitsPerSecond: 2_500_000 })
+        : new MediaRecorder(recordStream);
+    } catch {
+      try {
+        recorder = new MediaRecorder(rawStream);
+      } catch {
+        cleanupRecordingArtifacts();
+        setRecordingError('Could not start video recording on this device.');
+        return;
+      }
+    }
+
+    mediaRecorderRef.current = recorder;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        recChunksRef.current.push(ev.data);
+      }
+    };
+    recorder.onerror = () => {
+      cleanupRecordingArtifacts();
+      setIsRecording(false);
+      setRecordingError('Video recording stopped unexpectedly.');
+    };
+    recorder.onstop = () => {
+      cleanupRecordingArtifacts();
+      mediaRecorderRef.current = null;
+      const chunks = recChunksRef.current;
+      recChunksRef.current = [];
+      if (discardRecordingRef.current || chunks.length === 0) {
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        return;
+      }
+      const actualMime = (recorder.mimeType || preferredMime || 'video/webm').split(';')[0] || 'video/webm';
+      const ext = actualMime.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type: actualMime });
+      const file = new File([blob], `camera-video-${Date.now()}.${ext}`, { type: actualMime });
+      const previewUrl = trackObjectUrl(URL.createObjectURL(blob));
+      stopStream();
+      setIsRecording(false);
+      setRecordingSeconds(0);
+      setCapturedFromLayout(false);
+      setCapturedIsVideo(true);
+      setCapturedFile(file);
+      setCapturedUrl(previewUrl);
+    };
+
+    try {
+      recorder.start(250);
+    } catch {
+      cleanupRecordingArtifacts();
+      mediaRecorderRef.current = null;
+      setRecordingError('Could not start video recording.');
+      return;
+    }
+
+    setIsRecording(true);
+    setRecordingSeconds(0);
+    const startedAt = Date.now();
+    recTimerRef.current = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      setRecordingSeconds(elapsed);
+      if (elapsed >= MAX_VIDEO_SECONDS) {
+        stopVideoRecording();
+      }
+    }, 250);
   };
 
   const handleSnapSingle = async () => {
@@ -459,6 +822,7 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
     const file = new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
     stopStream();
     setCapturedFromLayout(false);
+    setCapturedIsVideo(false);
     setCapturedFile(file);
     setCapturedUrl(frame.url);
   };
@@ -484,7 +848,15 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
 
   const handleGalleryFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const allFiles = Array.from(fileList);
+    const videoFile = videoEnabled ? allFiles.find((f) => f.type.startsWith('video/')) : undefined;
+    if (videoFile && !layoutMode) {
+      onCapture(videoFile);
+      handleClose();
+      return;
+    }
+
+    const files = allFiles.filter((f) => f.type.startsWith('image/'));
     if (files.length === 0) return;
 
     if (!layoutMode) {
@@ -583,6 +955,7 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
     setCapturedUrl(null);
     setCapturedFile(null);
     setCapturedFromLayout(false);
+    setCapturedIsVideo(false);
   };
 
   const handleConfirmUse = () => {
@@ -619,7 +992,7 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
         ref={galleryInputRef}
         type="file"
         multiple={allowLayoutMode}
-        accept="image/jpeg,image/png,image/webp,image/*"
+        accept={videoEnabled ? 'image/*,video/*' : 'image/jpeg,image/png,image/webp,image/*'}
         className="hidden"
         onChange={(e) => {
           handleGalleryFilesSelected(e.target.files);
@@ -658,12 +1031,16 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
               <X className="w-5 h-5" />
             </button>
             <span className="text-xs font-semibold tracking-wider uppercase text-white/85">
-              {capturedFromLayout ? `${preset.shortLabel} Layout Ready` : 'Preview'}
+              {capturedIsVideo
+                ? 'Video preview'
+                : capturedFromLayout
+                  ? `${preset.shortLabel} Layout Ready`
+                  : 'Preview'}
             </span>
             <button
               type="button"
               onClick={handleDownloadComposed}
-              aria-label="Download image"
+              aria-label={capturedIsVideo ? 'Download video' : 'Download image'}
               title="Save copy"
               className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer transition-colors"
             >
@@ -672,11 +1049,21 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
           </div>
 
           <div className="flex-1 min-h-0 flex items-center justify-center p-3 sm:p-6 bg-black">
-            <img
-              src={capturedUrl}
-              alt="Composed layout preview"
-              className="max-w-full max-h-full rounded-2xl object-contain shadow-2xl ring-1 ring-white/12"
-            />
+            {capturedIsVideo ? (
+              <video
+                src={capturedUrl}
+                controls
+                playsInline
+                autoPlay
+                className="max-w-full max-h-full rounded-2xl object-contain shadow-2xl ring-1 ring-white/12 bg-black"
+              />
+            ) : (
+              <img
+                src={capturedUrl}
+                alt="Composed layout preview"
+                className="max-w-full max-h-full rounded-2xl object-contain shadow-2xl ring-1 ring-white/12"
+              />
+            )}
           </div>
 
           <div className="px-4 py-4 sm:px-6 bg-black border-t border-white/10 flex items-center justify-between gap-3 shrink-0 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -695,7 +1082,9 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
               className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white text-slate-950 hover:bg-white/90 text-sm font-bold cursor-pointer transition-all active:scale-95"
             >
               <Check className="w-4 h-4" />
-              <span>{capturedFromLayout ? 'Use layout' : 'Use photo'}</span>
+              <span>
+                {capturedIsVideo ? 'Use video' : capturedFromLayout ? 'Use layout' : 'Use photo'}
+              </span>
             </button>
           </div>
         </>
@@ -703,49 +1092,133 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
         /* ========================= LIVE FULL-SCREEN CAMERA / LAYOUT STAGE ========================= */
         <>
           <div className="relative flex-1 min-h-0 overflow-hidden bg-[#141416]">
-            {/* Top Translucent Camera Bar (matches reference screenshots) */}
-            <div className="absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 bg-gradient-to-b from-black/55 to-transparent pointer-events-none">
+            {/* Top Translucent Camera Bar */}
+            <div className="absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 bg-gradient-to-b from-black/60 to-transparent pointer-events-none">
               <button
                 type="button"
                 onClick={handleClose}
                 aria-label="Close camera"
-                className="pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center text-white drop-shadow-md hover:bg-white/15 cursor-pointer transition-colors"
+                className="pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center text-white drop-shadow-md hover:bg-white/15 cursor-pointer transition-colors shrink-0"
               >
                 <X className="w-7 h-7 stroke-[2]" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => void toggleFlash()}
-                aria-label={flashOn ? 'Turn flash off' : 'Turn flash on'}
-                title={flashOn ? 'Flash on' : 'Flash off'}
-                className="pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center text-white drop-shadow-md hover:bg-white/15 cursor-pointer transition-colors"
-              >
-                {flashOn ? (
-                  <Zap className="w-6 h-6 text-amber-300 fill-amber-300" />
-                ) : (
-                  <ZapOff className="w-6 h-6" />
-                )}
-              </button>
+              {/* Center: Live REC timer OR Photo/Video segmented switch */}
+              <div className="pointer-events-auto flex items-center justify-center min-w-0">
+                {isRecording ? (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-rose-600/95 text-white text-xs font-bold tracking-wider shadow-lg tabular-nums">
+                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                    <span>REC {formatRecordingDuration(recordingSeconds)} / {formatRecordingDuration(MAX_VIDEO_SECONDS)}</span>
+                  </div>
+                ) : videoEnabled && !layoutMode ? (
+                  <div
+                    role="tablist"
+                    aria-label="Photo or video mode"
+                    className="inline-flex items-center gap-0.5 p-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={captureKind === 'photo'}
+                      onClick={() => handleSwitchCaptureKind('photo')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold tracking-wider uppercase transition-all cursor-pointer ${
+                        captureKind === 'photo'
+                          ? 'bg-white text-slate-950 shadow-sm'
+                          : 'text-white/80 hover:text-white'
+                      }`}
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={captureKind === 'video'}
+                      onClick={() => handleSwitchCaptureKind('video')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold tracking-wider uppercase transition-all cursor-pointer ${
+                        captureKind === 'video'
+                          ? 'bg-rose-500 text-white shadow-sm'
+                          : 'text-white/80 hover:text-white'
+                      }`}
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span>Video</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
 
-              {layoutMode && filledCount > 0 ? (
+              <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={handleClearAllSlots}
-                  aria-label="Clear all layout photos"
-                  title="Reset grid"
-                  className="pointer-events-auto h-9 px-3 rounded-full bg-black/45 hover:bg-black/70 text-white text-xs font-semibold backdrop-blur-xs cursor-pointer transition-colors"
+                  onClick={() => void toggleFlash()}
+                  aria-label={flashOn ? 'Turn flash off' : 'Turn flash on'}
+                  title={flashOn ? 'Flash on' : 'Flash off'}
+                  className="w-10 h-10 rounded-full flex items-center justify-center text-white drop-shadow-md hover:bg-white/15 cursor-pointer transition-colors"
                 >
-                  Clear
+                  {flashOn ? (
+                    <Zap className="w-6 h-6 text-amber-300 fill-amber-300" />
+                  ) : (
+                    <ZapOff className="w-6 h-6" />
+                  )}
                 </button>
-              ) : (
-                <div className="w-10 h-10" aria-hidden="true" />
-              )}
+
+                {layoutMode && filledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllSlots}
+                    aria-label="Clear all layout photos"
+                    title="Reset grid"
+                    className="h-9 px-3 rounded-full bg-black/45 hover:bg-black/70 text-white text-xs font-semibold backdrop-blur-xs cursor-pointer transition-colors"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* Subtle status banner for mic-muted fallback or recording error */}
+            {(recordingError || (captureKind === 'video' && micMutedNote && !cameraError)) && (
+              <div className="absolute inset-x-4 top-[max(4.25rem,calc(env(safe-area-inset-top)+3.5rem))] z-30 flex justify-center pointer-events-none">
+                <div
+                  className={`px-3.5 py-1.5 rounded-full text-[11px] font-medium backdrop-blur-md shadow-md ${
+                    recordingError
+                      ? 'bg-rose-600/90 text-white'
+                      : 'bg-black/60 text-white/85 ring-1 ring-white/15'
+                  }`}
+                >
+                  {recordingError || 'Recording without audio (microphone unavailable)'}
+                </div>
+              </div>
+            )}
 
             {/* Viewport Content: Normal Camera OR Multi-Slot Instagram Layout Grid */}
             {!layoutMode ? (
-              <div className="relative w-full h-full bg-black">
+              <div
+                className="relative w-full h-full bg-black overflow-hidden touch-none"
+                onTouchStart={(e) => {
+                  if (e.touches.length === 2) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    pinchRef.current = { startDist: Math.hypot(dx, dy) || 1, startZoom: zoomLevel };
+                  }
+                }}
+                onTouchMove={(e) => {
+                  if (e.touches.length === 2 && pinchRef.current) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    const dist = Math.hypot(dx, dy);
+                    const ratio = dist / pinchRef.current.startDist;
+                    applyZoom(pinchRef.current.startZoom * ratio);
+                  }
+                }}
+                onTouchEnd={() => {
+                  pinchRef.current = null;
+                }}
+                onTouchCancel={() => {
+                  pinchRef.current = null;
+                }}
+              >
                 {cameraError ? (
                   <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center gap-4">
                     <Camera className="w-12 h-12 text-white/35" />
@@ -756,7 +1229,7 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-bold cursor-pointer"
                     >
                       <ImagePlus className="w-4 h-4" />
-                      <span>Choose photo or layout</span>
+                      <span>{videoEnabled ? 'Choose photo or video' : 'Choose photo or layout'}</span>
                     </button>
                   </div>
                 ) : (
@@ -766,7 +1239,11 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                       autoPlay
                       playsInline
                       muted
-                      className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+                      style={{
+                        transform: `${facingMode === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalZoom})`,
+                        transformOrigin: 'center center',
+                      }}
+                      className="w-full h-full object-cover will-change-transform transition-transform duration-75"
                     />
                     {starting && (
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center text-xs text-white/80">
@@ -856,7 +1333,11 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                             autoPlay
                             playsInline
                             muted
-                            className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+                            style={{
+                              transform: `${facingMode === 'user' ? 'scaleX(-1) ' : ''}scale(${digitalZoom})`,
+                              transformOrigin: 'center center',
+                            }}
+                            className="w-full h-full object-cover will-change-transform transition-transform duration-75"
                           />
                           {starting && (
                             <div className="absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] text-white/80">
@@ -886,8 +1367,8 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
               </div>
             )}
 
-            {/* Right Floating Tool Rail (matches Instagram Layout screenshots!) */}
-            {allowLayoutMode && (
+            {/* Right Floating Tool Rail (hidden while recording video) */}
+            {allowLayoutMode && !isRecording && (
               <div className="absolute right-3 sm:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-3">
                 {/* Main Layout Toggle Button */}
                 <button
@@ -981,7 +1462,48 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
               </div>
             )}
 
-            {/* Centered Bottom Shutter / Complete Button (matches screenshots!) */}
+            {/* Zoom Controls (1x / 2x / 3x / 5x + smooth slider) */}
+            {!cameraError && (!layoutMode || activeLiveSlotIdx !== -1) && (
+              <div className="absolute inset-x-0 bottom-[106px] z-30 flex flex-col items-center gap-2 px-4 pointer-events-none">
+                <div className="pointer-events-auto flex items-center gap-1 p-1 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 shadow-lg">
+                  {ZOOM_PRESETS.map((presetZoom) => {
+                    const active = Math.abs(zoomLevel - presetZoom) < 0.15;
+                    return (
+                      <button
+                        key={presetZoom}
+                        type="button"
+                        onClick={() => applyZoom(presetZoom)}
+                        aria-label={`Set zoom to ${presetZoom}x`}
+                        aria-pressed={active}
+                        className={`min-w-[38px] h-8 px-2.5 rounded-full text-[11px] font-bold tabular-nums transition-all cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-950 shadow-sm'
+                            : 'text-white/85 hover:bg-white/15'
+                        }`}
+                      >
+                        {presetZoom}x
+                      </button>
+                    );
+                  })}
+                  <div className="h-4 w-px bg-white/20 mx-1" aria-hidden="true" />
+                  <input
+                    type="range"
+                    min={MIN_ZOOM}
+                    max={MAX_ZOOM}
+                    step={0.1}
+                    value={zoomLevel}
+                    onChange={(e) => applyZoom(Number(e.target.value))}
+                    aria-label="Camera zoom level"
+                    className="w-20 sm:w-28 h-1.5 accent-white cursor-pointer"
+                  />
+                  <span className="min-w-[34px] text-right text-[11px] font-semibold text-white/90 tabular-nums pr-1.5">
+                    {zoomLevel.toFixed(1)}×
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Centered Bottom Shutter / Record / Complete Button */}
             <div className="absolute inset-x-0 bottom-5 z-30 flex items-center justify-center gap-5 pointer-events-none">
               {layoutMode && filledCount > 0 && !allSlotsFilled && (
                 <button
@@ -1000,7 +1522,15 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                 type="button"
                 onClick={() => {
                   if (!layoutMode) {
-                    void handleSnapSingle();
+                    if (captureKind === 'video') {
+                      if (isRecording) {
+                        stopVideoRecording();
+                      } else {
+                        startVideoRecording();
+                      }
+                    } else {
+                      void handleSnapSingle();
+                    }
                   } else if (allSlotsFilled) {
                     void handleComposeLayout();
                   } else {
@@ -1010,12 +1540,20 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                 disabled={(!layoutMode && (starting || Boolean(cameraError))) || composing}
                 aria-label={
                   !layoutMode
-                    ? 'Take photo'
+                    ? captureKind === 'video'
+                      ? isRecording
+                        ? 'Stop video recording'
+                        : 'Start video recording'
+                      : 'Take photo'
                     : allSlotsFilled
                       ? 'Create collage layout'
                       : `Capture slot ${activeLiveSlotIdx + 1} of ${totalSlots}`
                 }
-                className="pointer-events-auto w-[74px] h-[74px] rounded-full bg-white/95 ring-4 ring-white/40 ring-offset-2 ring-offset-black/20 text-slate-950 shadow-2xl flex items-center justify-center active:scale-92 transition-transform cursor-pointer disabled:opacity-40"
+                className={`pointer-events-auto w-[74px] h-[74px] rounded-full bg-white/95 ring-4 ring-offset-2 ring-offset-black/20 text-slate-950 shadow-2xl flex items-center justify-center active:scale-92 transition-transform cursor-pointer disabled:opacity-40 ${
+                  captureKind === 'video' && isRecording
+                    ? 'ring-rose-500/80'
+                    : 'ring-white/40'
+                }`}
               >
                 {layoutMode ? (
                   allSlotsFilled ? (
@@ -1024,6 +1562,14 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                     <span className="w-[62px] h-[62px] rounded-full border-2 border-slate-950/85 flex items-center justify-center">
                       <LayoutModeIcon className="w-7 h-7" />
                     </span>
+                  )
+                ) : captureKind === 'video' ? (
+                  isRecording ? (
+                    <span className="w-8 h-8 rounded-lg bg-rose-600 flex items-center justify-center shadow-inner">
+                      <Square className="w-4 h-4 fill-white text-white" />
+                    </span>
+                  ) : (
+                    <span className="w-[56px] h-[56px] rounded-full bg-rose-600 ring-2 ring-slate-950/15" />
                   )
                 ) : (
                   <span className="w-[62px] h-[62px] rounded-full border-2 border-slate-950/25" />
@@ -1037,13 +1583,14 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
             {/* Gallery Thumbnail + Button */}
             <button
               type="button"
+              disabled={isRecording}
               onClick={() => {
                 setTargetPickSlotIdx(null);
                 galleryInputRef.current?.click();
               }}
-              aria-label="Pick photos from gallery"
+              aria-label="Pick photos or videos from gallery"
               title="Add from gallery"
-              className="relative w-10 h-10 rounded-xl bg-white/15 ring-1 ring-white/35 overflow-visible flex items-center justify-center cursor-pointer hover:bg-white/25 transition-colors shrink-0"
+              className="relative w-10 h-10 rounded-xl bg-white/15 ring-1 ring-white/35 overflow-visible flex items-center justify-center cursor-pointer hover:bg-white/25 transition-colors shrink-0 disabled:opacity-40"
             >
               {lastGalleryThumb ? (
                 <img
@@ -1074,8 +1621,14 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      onClick={() => onModeChange?.(m.id)}
-                      className={`cursor-pointer transition-colors ${
+                      disabled={isRecording}
+                      onClick={() => {
+                        onModeChange?.(m.id);
+                        if (m.id === 'reel' && videoEnabled && !layoutMode) {
+                          handleSwitchCaptureKind('video');
+                        }
+                      }}
+                      className={`cursor-pointer transition-colors disabled:opacity-50 ${
                         active ? 'text-white' : 'text-white/45 hover:text-white/75'
                       }`}
                     >
@@ -1086,19 +1639,26 @@ export const CommunityCameraModal: React.FC<CommunityCameraModalProps> = ({
               </div>
             ) : (
               <span className="text-[11px] font-semibold tracking-wider uppercase text-white/60">
-                {layoutMode ? `${preset.shortLabel} · ${filledCount}/${totalSlots}` : title}
+                {layoutMode
+                  ? `${preset.shortLabel} · ${filledCount}/${totalSlots}`
+                  : captureKind === 'video'
+                    ? isRecording
+                      ? 'Recording…'
+                      : 'Video Mode'
+                    : title}
               </span>
             )}
 
             {/* Flip Camera Button */}
             <button
               type="button"
+              disabled={isRecording}
               onClick={() =>
                 setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))
               }
               aria-label="Switch front and back camera"
               title="Flip camera"
-              className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors shrink-0"
+              className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors shrink-0 disabled:opacity-40"
             >
               <RefreshCw className="w-5 h-5" />
             </button>

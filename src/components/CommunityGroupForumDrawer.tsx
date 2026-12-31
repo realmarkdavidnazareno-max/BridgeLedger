@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { ChatThemeId, GroupForum, GroupForumMessage, SocialProfile } from '../types';
+import type { ChatThemeId, GroupForum, GroupForumMessage, SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import {
   CHAT_THEME_LIST,
   formatFileSize,
@@ -26,6 +26,7 @@ import {
   sanitizeChatTheme,
 } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import { CommunityVideoPlayer } from './CommunityVideoPlayer';
 
 type DrawerMediaTab = 'photos' | 'files' | 'links';
@@ -35,6 +36,7 @@ interface CommunityGroupForumDrawerProps {
   forum: GroupForum;
   messages: ReadonlyArray<GroupForumMessage>;
   allProfiles: ReadonlyArray<SocialProfile>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   myUid: string;
   onClose: () => void;
   onChangeTheme: (theme: ChatThemeId) => Promise<void>;
@@ -52,6 +54,7 @@ export const CommunityGroupForumDrawer: React.FC<CommunityGroupForumDrawerProps>
   forum,
   messages,
   allProfiles,
+  verifiedBadges,
   myUid,
   onClose,
   onChangeTheme,
@@ -334,8 +337,11 @@ export const CommunityGroupForumDrawer: React.FC<CommunityGroupForumDrawerProps>
                       avatarPreset={candidate.avatarPreset}
                       size="xs"
                     />
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                      {candidate.displayName}
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1 min-w-0">
+                      <span className="truncate">{candidate.displayName}</span>
+                      {verifiedBadges?.has(candidate.uid) && (
+                        <VerifiedBadge badge={verifiedBadges.get(candidate.uid)} size="xs" />
+                      )}
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-orange-600 dark:text-amber-400 shrink-0">
@@ -366,8 +372,13 @@ export const CommunityGroupForumDrawer: React.FC<CommunityGroupForumDrawerProps>
                       size="xs"
                     />
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {member.uid === myUid ? `${member.displayName} (You)` : member.displayName}
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1 min-w-0">
+                        <span className="truncate">
+                          {member.uid === myUid ? `${member.displayName} (You)` : member.displayName}
+                        </span>
+                        {verifiedBadges?.has(member.uid) && (
+                          <VerifiedBadge badge={verifiedBadges.get(member.uid)} size="xs" />
+                        )}
                       </p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                         {memberIsOwner ? 'Forum Owner' : member.username ? `@${member.username}` : 'Member'}

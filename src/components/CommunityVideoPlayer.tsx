@@ -149,7 +149,9 @@ export const CommunityVideoPlayer: React.FC<CommunityVideoPlayerProps> = ({
               {diagnosis.title}
             </p>
             <p className="text-[11px] leading-relaxed text-slate-400">
-              {diagnosis.detail}
+              {diagnosis.reason === 'missing'
+                ? 'This clip was stored on temporary server memory that cleared when the server restarted. To keep videos permanently, enable Firebase Storage or share a permanent HTTPS/YouTube link.'
+                : diagnosis.detail}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">

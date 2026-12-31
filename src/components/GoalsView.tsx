@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, History, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
-import type { Currency, SavingsGoal } from '../types';
+import { ArrowRight, Clock, Heart, History, Plus, RotateCcw, Settings2, Sparkles, Trash2, X } from 'lucide-react';
+import type { Currency, GoalVisualStyle, GoalVisualType, SavingsGoal } from '../types';
 import {
   formatCurrency,
   getLastGoalDeposit,
@@ -15,6 +15,14 @@ import {
   computeNextEncouragement,
 } from '../utils/savingsJar';
 import {
+  getGoalStyleMeta,
+  getGoalVesselWord,
+  getGoalVisualMeta,
+  inferGoalVisualFromTitle,
+  sanitizeGoalVisualStyle,
+  sanitizeGoalVisualType,
+} from '../utils/goalVisual';
+import {
   breakDownCurrency,
   type CurrencyBreakdownItem,
   getPreferredDenomOptions,
@@ -23,7 +31,8 @@ import { getCurrencyBanknoteImageUrls } from '../lib/banknoteAssets';
 import { BANK_QUICK_PICKS } from '../utils/bankBrand';
 import { BankLogoBadge, CurrencyFlagBadge } from './Logos';
 import { GoalHistoryModal } from './GoalHistoryModal';
-import { SavingsJar3D } from './SavingsJar3D';
+import { GoalVisual3D } from './GoalVisual3D';
+import { GoalVisualIcon, GoalVisualPicker } from './GoalVisualPicker';
 import { DepositMoneyPopup, type DepositPopupEvent } from './DepositMoneyPopup';
 
 interface GoalsViewProps {
@@ -35,6 +44,12 @@ interface GoalsViewProps {
   onWithdrawGoal: (goalId: string, amount: number, date?: string, note?: string) => void;
   onDeleteDeposit: (goalId: string, depositId: string) => void;
   onDeleteGoal: (goalId: string) => void;
+  onUpdateGoalVisual?: (
+    goalId: string,
+    visualType: GoalVisualType,
+    visualStyle?: GoalVisualStyle
+  ) => void;
+  onOpenCouples365?: () => void;
 }
 
 function monthsRemaining(targetDate: string): number {
@@ -55,12 +70,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onWithdrawGoal,
   onDeleteDeposit,
   onDeleteGoal,
+  onUpdateGoalVisual,
+  onOpenCouples365,
 }) => {
   const isDark = theme === 'dark';
   const [regionFilter, setRegionFilter] = useState<'ALL' | 'PH' | 'TW'>('ALL');
   const [showCreate, setShowCreate] = useState(false);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [featuredGoalId, setFeaturedGoalId] = useState<string | null>(null);
+  const [showShapePicker, setShowShapePicker] = useState(false);
 
   // Create form state
   const [title, setTitle] = useState('');
@@ -69,6 +87,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   const [currentAmount, setCurrentAmount] = useState('');
   const [targetDate, setTargetDate] = useState('2027-12-01');
   const [institution, setInstitution] = useState('');
+  const [visualType, setVisualType] = useState<GoalVisualType>('jar');
+  const [visualStyle, setVisualStyle] = useState<GoalVisualStyle>('classic');
+  const [visualManuallyPicked, setVisualManuallyPicked] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Inline deposit state per goal
@@ -179,10 +200,11 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     }
 
     const reachedFull = nextPct >= 100 && prevPct < 100;
+    const vesselWord = getGoalVesselWord(goal.visualType);
     setDepositFeedback(
       reachedFull
-        ? `Goal reached! Jar is now 100% full.`
-        : `+${formatCurrency(amount, goal.currency)} dropped into your jar`
+        ? `Goal reached! Your ${vesselWord} is now 100% full.`
+        : `+${formatCurrency(amount, goal.currency)} added to your ${vesselWord}`
     );
   };
 
@@ -226,6 +248,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       currentAmount: Math.max(0, currentVal),
       targetDate,
       institution: institution.trim() || undefined,
+      visualType,
+      visualStyle,
       depositHistory:
         currentVal > 0
           ? [{ id: `dep-${Date.now()}`, date: today, amount: currentVal, note: 'Initial balance' }]
@@ -236,6 +260,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     setTargetAmount('');
     setCurrentAmount('');
     setInstitution('');
+    setVisualType('jar');
+    setVisualStyle('classic');
+    setVisualManuallyPicked(false);
     setError(null);
     setShowCreate(false);
   };
@@ -278,13 +305,16 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     ? computeJarFillPercent(featuredGoal.currentAmount, featuredGoal.targetAmount)
     : 0;
   const featuredMilestone = computeMilestoneState(featuredPct);
+  const featuredVisualType = sanitizeGoalVisualType(featuredGoal?.visualType);
+  const featuredVisualStyle = sanitizeGoalVisualStyle(featuredGoal?.visualStyle);
+  const featuredVesselWord = getGoalVesselWord(featuredVisualType);
   const featuredEncouragement = featuredGoal
     ? computeNextEncouragement(
         featuredGoal.currentAmount,
         featuredGoal.targetAmount,
         featuredGoal.currency
       )
-    : 'Create a savings goal to watch your jar fill up with every deposit.';
+    : 'Create a savings goal to watch your custom 3D model grow with every deposit.';
   const quickAmounts = featuredGoal?.currency === 'PHP' ? [500, 1000, 5000] : [500, 1000, 2000];
   const heroDenomOptions = featuredGoal ? getPreferredDenomOptions(featuredGoal.currency) : [];
   const heroPulse =
@@ -340,13 +370,41 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         </div>
       </div>
 
+      {/* Couples 365 Challenge Shortcut */}
+      {onOpenCouples365 && (
+        <button
+          type="button"
+          onClick={onOpenCouples365}
+          className="w-full rounded-2xl border border-rose-500/25 bg-gradient-to-r from-rose-500/10 via-pink-500/10 to-sky-500/10 hover:from-rose-500/15 hover:to-sky-500/15 px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-500 to-pink-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Heart className="w-4 h-4 fill-white/80" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-50 truncate">
+                Couples 365 Savings Challenge
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 truncate">
+                Save together from Jan 1 to Dec 31 with instant partner alerts
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-rose-500/25 text-[11px] sm:text-xs font-semibold text-rose-600 dark:text-rose-300 shrink-0 group-hover:translate-x-0.5 transition-transform">
+            Open
+            <ArrowRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
+
       {/* Featured 3D Savings Jar Spotlight */}
       <section
         aria-label="Interactive 3D savings jar"
-        className="bl-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(260px,340px)_1fr]"
+        className="bl-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(250px,310px)_1fr]"
       >
         <div
-          className={`relative flex flex-col items-center justify-center px-4 pt-3 pb-3.5 ${
+          data-swipe-ignore="true"
+          className={`relative flex flex-col items-center justify-center px-3 pt-1.5 pb-2.5 sm:px-4 sm:pt-3 sm:pb-3.5 ${
             isDark
               ? 'bg-[radial-gradient(circle_at_50%_42%,rgba(251,191,36,0.12)_0%,rgba(15,23,42,0.92)_52%,rgba(2,6,23,0.98)_100%)]'
               : 'bg-[radial-gradient(circle_at_50%_38%,rgba(254,243,199,0.72)_0%,rgba(241,245,249,0.92)_58%,rgba(226,232,240,0.95)_100%)]'
@@ -354,14 +412,18 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         >
           <div
             ref={jarAnchorRef}
-            className="relative w-full max-w-[295px] h-[290px] sm:h-[325px]"
+            data-tour="goals-stage"
+            data-swipe-ignore="true"
+            className="relative w-full max-w-[270px] sm:max-w-[285px] h-[185px] sm:h-[220px] lg:h-[255px]"
           >
             <DepositMoneyPopup
               event={popupEvent}
               isDark={isDark}
               onDismiss={handleDismissPopup}
             />
-            <SavingsJar3D
+            <GoalVisual3D
+              visualType={featuredVisualType}
+              visualStyle={featuredVisualStyle}
               fillRatio={featuredFillRatio}
               region={featuredGoal?.region ?? 'PH'}
               isDark={isDark}
@@ -373,25 +435,67 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               className="w-full h-full"
             />
           </div>
-          <div className="mt-1 flex items-center justify-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-0.5 sm:mt-1 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 text-[11px] text-slate-500 dark:text-slate-400">
             <span>Drag to spin</span>
+            {featuredGoal && onUpdateGoalVisual && (
+              <button
+                type="button"
+                onClick={() => setShowShapePicker((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg font-medium border border-slate-300/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Settings2 className="w-3 h-3" />
+                <span>
+                  {getGoalVisualMeta(featuredVisualType).label} ·{' '}
+                  {getGoalStyleMeta(featuredVisualType, featuredVisualStyle).label}
+                </span>
+              </button>
+            )}
             {featuredGoal && featuredGoal.currentAmount > 0 && (
               <button
                 type="button"
                 onClick={() => setReplayKey((k) => k + 1)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 Replay Fill
               </button>
             )}
           </div>
+          {featuredGoal && showShapePicker && onUpdateGoalVisual && (
+            <div className="mt-2.5 w-full max-w-[310px] p-2.5 rounded-xl bl-card-inset space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-slate-700 dark:text-slate-200">
+                  Customize 3D shape & style
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowShapePicker(false)}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label="Close shape picker"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <GoalVisualPicker
+                compact
+                region={featuredGoal.region}
+                value={featuredVisualType}
+                styleValue={featuredVisualStyle}
+                onChange={(next) => {
+                  onUpdateGoalVisual(featuredGoal.id, next, featuredVisualStyle);
+                }}
+                onStyleChange={(nextStyle) => {
+                  onUpdateGoalVisual(featuredGoal.id, featuredVisualType, nextStyle);
+                }}
+              />
+            </div>
+          )}
         </div>
 
-        <div className="p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+        <div className="p-3.5 sm:p-6 flex flex-col justify-between gap-3 sm:gap-4 min-w-0">
           {featuredGoal ? (
             <>
-              <div className="space-y-3 min-w-0">
+              <div className="space-y-2 sm:space-y-3 min-w-0">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <BankLogoBadge
@@ -461,7 +565,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Drop a quick deposit into the jar
+                      Drop a quick deposit into your {featuredVesselWord}
                     </p>
                     <div
                       role="group"
@@ -565,7 +669,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 {filtered.length > 1 && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800/70">
                     <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                      Switch jar
+                      Switch goal
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {filtered.map((g) => {
@@ -690,8 +794,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 id="goal-title"
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Condo Downpayment or Scooter Fund"
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTitle(next);
+                  if (!visualManuallyPicked) {
+                    setVisualType(inferGoalVisualFromTitle(next));
+                  }
+                }}
+                placeholder="e.g., House Downpayment, Car, or Japan Trip"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>
@@ -771,6 +881,27 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
           </div>
 
           <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                3D Goal Shape
+              </p>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                {getGoalVisualMeta(visualType).hint}
+              </span>
+            </div>
+            <GoalVisualPicker
+              region={region}
+              value={visualType}
+              styleValue={visualStyle}
+              onChange={(next) => {
+                setVisualType(next);
+                setVisualManuallyPicked(true);
+              }}
+              onStyleChange={setVisualStyle}
+            />
+          </div>
+
+          <div className="space-y-1.5">
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Quick-select {region === 'PH' ? 'Philippine' : 'Taiwan'} bank logo
             </p>
@@ -844,8 +975,16 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 >
                   <BankLogoBadge name={goal.institution || goal.title} size="md" />
                   <div className="min-w-0">
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors truncate">
-                      {goal.title}
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors truncate flex items-center gap-1.5">
+                      <span className="truncate">{goal.title}</span>
+                      {goal.visualType && goal.visualType !== 'jar' && (
+                        <GoalVisualIcon
+                          type={goal.visualType}
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            goal.region === 'PH' ? 'text-emerald-500' : 'text-sky-500'
+                          }`}
+                        />
+                      )}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                       {goal.institution ?? (goal.region === 'PH' ? 'Philippines Vault' : 'Taiwan Reserve')} · Target {goal.targetDate}
@@ -993,6 +1132,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         }}
         onWithdrawGoal={onWithdrawGoal}
         onDeleteDeposit={onDeleteDeposit}
+        onUpdateGoalVisual={onUpdateGoalVisual}
       />
     </div>
   );

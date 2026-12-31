@@ -10,7 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { SocialProfile } from '../types';
+import type { SocialProfile, VerifiedBadge as VerifiedBadgeRecord } from '../types';
 import { fetchProfilesByIds, fetchUserFollowGraph } from '../lib/socialStore';
 import {
   computeProfileRelationshipStats,
@@ -18,6 +18,7 @@ import {
   getFriendRelation,
 } from '../utils/social';
 import { UserAvatar } from './UserAvatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 export type ConnectionsModalTab = 'followers' | 'friends' | 'following' | 'familiar';
 
@@ -29,6 +30,7 @@ interface CommunityFollowersModalProps {
   myFollowingIds: ReadonlySet<string>;
   myFollowerIds: ReadonlySet<string>;
   allProfiles: ReadonlyArray<SocialProfile>;
+  verifiedBadges?: ReadonlyMap<string, VerifiedBadgeRecord>;
   preloadedGraph?: { followingIds: ReadonlySet<string>; followerIds: ReadonlySet<string> } | null;
   followBusyUid: string | null;
   onToggleFollow: (targetUid: string) => void;
@@ -45,6 +47,7 @@ export const CommunityFollowersModal: React.FC<CommunityFollowersModalProps> = (
   myFollowingIds,
   myFollowerIds,
   allProfiles,
+  verifiedBadges,
   preloadedGraph = null,
   followBusyUid,
   onToggleFollow,
@@ -216,8 +219,13 @@ export const CommunityFollowersModal: React.FC<CommunityFollowersModalProps> = (
               size="sm"
             />
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-50 truncate">
-                {isMe ? 'Your Circle' : `${targetProfile.displayName}'s Circle`}
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-50 flex items-center gap-1.5 min-w-0">
+                <span className="truncate">
+                  {isMe ? 'Your Circle' : `${targetProfile.displayName}'s Circle`}
+                </span>
+                {verifiedBadges?.has(targetProfile.uid) && (
+                  <VerifiedBadge badge={verifiedBadges.get(targetProfile.uid)} size="xs" />
+                )}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {formatCompactSocialCount(stats.followersCount)} followers ·{' '}
@@ -336,10 +344,13 @@ export const CommunityFollowersModal: React.FC<CommunityFollowersModalProps> = (
                         size="md"
                       />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:underline truncate">
-                          {member.displayName}
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1 min-w-0">
+                          <span className="group-hover:underline truncate">{member.displayName}</span>
+                          {verifiedBadges?.has(member.uid) && (
+                            <VerifiedBadge badge={verifiedBadges.get(member.uid)} size="xs" />
+                          )}
                           {isSelf && (
-                            <span className="ml-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                            <span className="ml-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
                               (You)
                             </span>
                           )}
