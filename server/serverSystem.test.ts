@@ -88,9 +88,16 @@ test('buildWindowsLauncherScript and buildServerSystemReport return zero-billing
     assert.ok(script.includes('if not exist "%~dp0package.json"'));
     assert.ok(script.includes('where node >nul 2>&1'));
     assert.ok(script.includes('set "LAPTOP_DB_DIR=D:\\MyLedger"'));
-    assert.ok(script.includes('set "NODE_ENV=production"'));
+    assert.ok(script.includes('node_modules\\.bin\\vite.cmd'));
+    assert.ok(script.includes('call npm install --include=dev'));
+    assert.ok(
+      script.indexOf('call npm install --include=dev') < script.indexOf('set "NODE_ENV=production"')
+    );
+    assert.ok(script.indexOf('call npm run build') < script.indexOf('set "NODE_ENV=production"'));
     assert.ok(script.includes('Start Free Public Link'));
     assert.ok(script.includes('winget install --id Cloudflare.cloudflared'));
+    assert.ok(!script.includes('(first run only)'));
+    assert.ok(!script.includes('(no card/no account)'));
 
     assert.equal(
       extractTryCloudflareUrl('INF Your quick Tunnel is at https://happy-dog-42.trycloudflare.com/ now'),

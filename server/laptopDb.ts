@@ -306,12 +306,29 @@ export class LaptopDatabase {
   private readonly writeQueues = new Map<CollectionName, Promise<void>>();
 
   constructor(baseDir: string = DEFAULT_LAPTOP_DB_DIR) {
-    this.dbDir = path.resolve(baseDir);
-    this.collectionsDir = path.resolve(this.dbDir, 'collections');
-    if (!this.collectionsDir.startsWith(this.dbDir + path.sep)) {
+    let targetDir = path.resolve(baseDir);
+    let targetCollectionsDir = path.resolve(targetDir, 'collections');
+    if (!targetCollectionsDir.startsWith(targetDir + path.sep)) {
       throw new Error('Invalid laptop database directory.');
     }
-    fs.mkdirSync(this.collectionsDir, { recursive: true });
+    try {
+      fs.mkdirSync(targetCollectionsDir, { recursive: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const fallbackDir = path.resolve(process.cwd(), 'laptop-db');
+      if ((code === 'EPERM' || code === 'EACCES') && targetDir !== fallbackDir) {
+        console.warn(
+          `[LaptopDB] Warning: Permission denied (${code}) writing to ${targetDir}. Falling back to writable folder ${fallbackDir}.`
+        );
+        targetDir = fallbackDir;
+        targetCollectionsDir = path.resolve(targetDir, 'collections');
+        fs.mkdirSync(targetCollectionsDir, { recursive: true });
+      } else {
+        throw err;
+      }
+    }
+    this.dbDir = targetDir;
+    this.collectionsDir = targetCollectionsDir;
     const metaPath = path.resolve(this.dbDir, 'meta.json');
     if (!fs.existsSync(metaPath)) {
       fs.writeFileSync(
