@@ -35,8 +35,25 @@ export function formatMonthLabel(ym: string): string {
   return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(date);
 }
 
-export function getAvailableMonths(transactions: Transaction[], activeMonth: string): string[] {
-  const set = new Set<string>([activeMonth]);
+export function getLocalTodayIso(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getCurrentMonthKey(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+export function getAvailableMonths(
+  transactions: Transaction[],
+  activeMonth: string,
+  now: Date = new Date()
+): string[] {
+  const set = new Set<string>([activeMonth, getCurrentMonthKey(now)]);
   for (const tx of transactions) {
     if (tx.date && tx.date.length >= 7) {
       set.add(tx.date.slice(0, 7));
@@ -467,11 +484,9 @@ export function getLastGoalDeposit(goal: SavingsGoal): GoalDeposit | null {
  * zero balances, zero budget plans, zero transactions, zero tasks, and zero goals.
  */
 export function createEmptyAppState(now: Date = new Date()): AppState {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
   return {
     version: 2,
-    activeMonth: `${year}-${month}`,
+    activeMonth: getCurrentMonthKey(now),
     theme: 'dark',
     fx: {
       rate: 1.82,

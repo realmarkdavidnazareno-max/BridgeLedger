@@ -5,7 +5,10 @@ import {
   computeCategoryBreakdown,
   computeMonthlyMetrics,
   createEmptyAppState,
+  getAvailableMonths,
+  getCurrentMonthKey,
   getLastGoalDeposit,
+  getLocalTodayIso,
   ntdToPhp,
   phpToNtd,
   validateBackupPayload,
@@ -286,6 +289,13 @@ test('formatBiometricError translates iframe/policy blocks, SecurityError, and c
   assert.ok(cancelErr.toLowerCase().includes('pin'));
 });
 
+test('local calendar helpers format dates in local time and always include current month', () => {
+  const localJan1 = new Date(2027, 0, 1, 0, 30, 0);
+  assert.equal(getLocalTodayIso(localJan1), '2027-01-01');
+  assert.equal(getCurrentMonthKey(localJan1), '2027-01');
 
-
-
+  const seed = createInitialSeedState(new Date(2026, 11, 19, 12, 0, 0));
+  const monthsAfterRollover = getAvailableMonths(seed.transactions, '2026-12', localJan1);
+  assert.equal(monthsAfterRollover[0], '2027-01');
+  assert.ok(monthsAfterRollover.includes('2026-12'));
+});

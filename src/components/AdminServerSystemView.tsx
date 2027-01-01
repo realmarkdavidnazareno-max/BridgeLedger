@@ -169,6 +169,7 @@ export const AdminServerSystemView: React.FC<AdminServerSystemViewProps> = ({
   const [logFilter, setLogFilter] = useState<'all' | 'http' | 'action' | 'error'>('all');
   const [copiedLog, setCopiedLog] = useState(false);
   const [showOptionalPcSetup, setShowOptionalPcSetup] = useState(false);
+  const [gitRepoUrlInput, setGitRepoUrlInput] = useState('');
   const inFlightRef = useRef(false);
 
   const loadStatus = useCallback(
@@ -229,8 +230,10 @@ export const AdminServerSystemView: React.FC<AdminServerSystemViewProps> = ({
       | 'self_check'
       | 'build_client'
       | 'pull_and_rebuild'
+      | 'connect_github'
       | 'start_tunnel'
-      | 'stop_tunnel'
+      | 'stop_tunnel',
+    extraBody?: Record<string, unknown>
   ) => {
     if (!secToken || busyAction) return;
     setBusyAction(action);
@@ -242,7 +245,7 @@ export const AdminServerSystemView: React.FC<AdminServerSystemViewProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${secToken}`,
         },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(extraBody || {}) }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -251,6 +254,9 @@ export const AdminServerSystemView: React.FC<AdminServerSystemViewProps> = ({
       };
       if (!res.ok) {
         throw new Error(payload.error || 'Server action failed.');
+      }
+      if (action === 'connect_github') {
+        setGitRepoUrlInput('');
       }
       onToast(payload.message || 'Server action completed.', payload.ok ? 'success' : 'error');
       void loadStatus({ silent: true });
@@ -1046,9 +1052,40 @@ export const AdminServerSystemView: React.FC<AdminServerSystemViewProps> = ({
                   Install Git for Windows once (<code className="font-mono text-zinc-200">winget install --id Git.Git</code>), then click Refresh to enable one-click updates.
                 </span>
               ) : (
-                <span>
-                  This project folder does not have a GitHub <code className="font-mono text-zinc-200">.git</code> origin link yet. Clone it from GitHub once into a clean folder (leaving <code className="font-mono text-zinc-200">D:\BudgetLedger-Data</code> untouched) to enable one-click updates.
-                </span>
+                <div className="space-y-2.5">
+                  <p className="text-zinc-300">
+                    Link your GitHub repo <strong className="text-zinc-100">once</strong> (no <code className="font-mono text-zinc-200">git clone</code>, no downloads). After connecting, click <strong className="text-zinc-100">Pull Latest Update &amp; Rebuild</strong> anytime just like Republish. Your <code className="font-mono text-zinc-200">laptop-db</code> and <code className="font-mono text-zinc-200">D:\BudgetLedger-Data</code> folders stay completely untouched.
+                  </p>
+                  <form
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!gitRepoUrlInput.trim()) return;
+                      void runServerAction('connect_github', { repoUrl: gitRepoUrlInput.trim() });
+                    }}
+                  >
+                    <input
+                      type="url"
+                      value={gitRepoUrlInput}
+                      onChange={(e) => setGitRepoUrlInput(e.target.value)}
+                      placeholder="https://github.com/YOUR-USERNAME/YOUR-REPO"
+                      aria-label="GitHub repository HTTPS URL"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busyAction !== null || !gitRepoUrlInput.trim()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                    >
+                      {busyAction === 'connect_github' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <GitBranch className="w-3.5 h-3.5" />
+                      )}
+                      <span>Connect GitHub</span>
+                    </button>
+                  </form>
+                </div>
               )}
             </div>
           )}

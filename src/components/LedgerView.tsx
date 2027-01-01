@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
@@ -20,6 +20,7 @@ import {
 import {
   formatCurrency,
   formatMonthLabel,
+  getLocalTodayIso,
   ntdToPhp,
 } from '../utils/finance';
 import {
@@ -28,6 +29,11 @@ import {
   exportGoogleSheetsCsv,
 } from '../utils/statementExport';
 import { CategoryIconBadge, CurrencyFlagBadge } from './Logos';
+
+function getDefaultDateForMonth(activeMonth: string): string {
+  const today = getLocalTodayIso();
+  return today.startsWith(activeMonth) ? today : `${activeMonth}-15`;
+}
 
 interface LedgerViewProps {
   transactions: Transaction[];
@@ -71,10 +77,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [currency, setCurrency] = useState<Currency>('NTD');
   const [txType, setTxType] = useState<TransactionType>('expense');
   const [category, setCategory] = useState<string>('Food & Dining');
-  const [date, setDate] = useState(`${activeMonth}-15`);
+  const [date, setDate] = useState(() => getDefaultDateForMonth(activeMonth));
   const [lockedRate, setLockedRate] = useState(String(exchangeRate));
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showForm && !editingId) {
+      setDate(getDefaultDateForMonth(activeMonth));
+    }
+  }, [activeMonth, showForm, editingId]);
 
   const monthTransactions = useMemo(
     () =>
@@ -128,8 +140,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     setCurrency('NTD');
     setTxType('expense');
     setCategory('Food & Dining');
-    const today = new Date().toISOString().slice(0, 10);
-    setDate(today.startsWith(activeMonth) ? today : `${activeMonth}-15`);
+    setDate(getDefaultDateForMonth(activeMonth));
     setLockedRate(String(exchangeRate));
     setNote('');
     setFormError(null);

@@ -10,8 +10,10 @@ import {
   extractTryCloudflareUrl,
   formatUptime,
   isSafeGitDirectory,
+  normalizeGitHubRepoUrl,
   normalizeRouteGroup,
   parseGitPullSummary,
+  parseGitSymrefDefaultBranch,
   ServerTelemetryTracker,
 } from './serverSystem.ts';
 
@@ -149,6 +151,25 @@ test('buildWindowsLauncherScript and buildServerSystemReport return zero-billing
         summary: 'Fast-forward',
       }
     );
+
+    assert.equal(
+      normalizeGitHubRepoUrl('https://github.com/mark-dev/bridge-ledger'),
+      'https://github.com/mark-dev/bridge-ledger.git'
+    );
+    assert.equal(
+      normalizeGitHubRepoUrl('https://github.com/mark-dev/bridge-ledger.git/'),
+      'https://github.com/mark-dev/bridge-ledger.git'
+    );
+    assert.equal(normalizeGitHubRepoUrl('http://github.com/mark/repo'), null);
+    assert.equal(normalizeGitHubRepoUrl('https://user:pass@github.com/mark/repo'), null);
+    assert.equal(normalizeGitHubRepoUrl('https://evil.com/mark/repo'), null);
+    assert.equal(normalizeGitHubRepoUrl('https://github.com/mark/repo?x=1'), null);
+    assert.equal(normalizeGitHubRepoUrl('https://github.com/mark/..'), null);
+    assert.equal(
+      parseGitSymrefDefaultBranch('ref: refs/heads/main\tHEAD\nabc123\tHEAD\n'),
+      'main'
+    );
+    assert.equal(parseGitSymrefDefaultBranch('ref: refs/heads/--evil\tHEAD\n'), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

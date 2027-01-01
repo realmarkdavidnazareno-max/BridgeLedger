@@ -24,7 +24,7 @@ import type {
   Transaction,
   UserProfileData,
 } from '../types';
-import { createEmptyAppState } from '../utils/finance';
+import { createEmptyAppState, getCurrentMonthKey, getLocalTodayIso } from '../utils/finance';
 import { DEFAULT_TARGET_REMITTANCE_RATE } from '../utils/remittance';
 import { normalizeThemeId } from '../utils/themes';
 import type { LegalAcceptanceRecord } from '../utils/legalAgreement';
@@ -38,13 +38,12 @@ export interface LoadedWorkspace {
 
 function validMonthOrNow(raw: unknown): string {
   if (typeof raw === 'string' && /^[0-9]{4}-[0-9]{2}$/.test(raw)) return raw;
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return getCurrentMonthKey();
 }
 
 function validDateOrToday(raw: unknown): string {
   if (typeof raw === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)) return raw;
-  return new Date().toISOString().slice(0, 10);
+  return getLocalTodayIso();
 }
 
 function sanitizeUsername(raw: string | undefined, uid: string): string {
@@ -310,7 +309,7 @@ async function pullLegacyFirestoreWorkspaceOnce(
 
       const migratedState: AppState = {
         version: 2,
-        activeMonth: validMonthOrNow(p.activeMonth),
+        activeMonth: getCurrentMonthKey(),
         theme: normalizeThemeId(typeof p.theme === 'string' ? p.theme : undefined),
         fx: empty.fx,
         budgets: {
@@ -393,7 +392,7 @@ export async function ensureAndLoadUserWorkspace(
     ...empty,
     ...(loaded.state || {}),
     version: 2,
-    activeMonth: validMonthOrNow(loaded.state?.activeMonth),
+    activeMonth: getCurrentMonthKey(),
     theme: normalizeThemeId(loaded.state?.theme),
     budgets: {
       ...empty.budgets,

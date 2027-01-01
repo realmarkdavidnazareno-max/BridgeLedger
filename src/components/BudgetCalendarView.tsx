@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
@@ -34,7 +34,7 @@ import {
   type Transaction,
   type TransactionType,
 } from '../types';
-import { formatCurrency, formatMonthLabel } from '../utils/finance';
+import { formatCurrency, formatMonthLabel, getLocalTodayIso } from '../utils/finance';
 import {
   BUDGET_RULE_PRESETS,
   buildMonthlyBudgetCalendar,
@@ -172,7 +172,7 @@ export const BudgetCalendarView: React.FC<BudgetCalendarViewProps> = ({
           ? [
               {
                 id: `dep-${Date.now()}`,
-                date: new Date().toISOString().slice(0, 10),
+                date: getLocalTodayIso(),
                 amount: tuitionPlan.savedAmount,
                 note: 'Initial tuition fund',
               },
@@ -183,9 +183,25 @@ export const BudgetCalendarView: React.FC<BudgetCalendarViewProps> = ({
     window.setTimeout(() => setTuitionNotice(null), 2600);
   };
 
-  const todayStr = useMemo(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const [todayStr, setTodayStr] = useState<string>(() => getLocalTodayIso());
+
+  useEffect(() => {
+    const syncToday = () => {
+      const next = getLocalTodayIso();
+      setTodayStr((prev) => (prev === next ? prev : next));
+    };
+    syncToday();
+    const intervalId = window.setInterval(syncToday, 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    window.addEventListener('focus', syncToday);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', syncToday);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const [selectedDate, setSelectedDate] = useState<string>(() =>

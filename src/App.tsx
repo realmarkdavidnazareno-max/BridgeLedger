@@ -47,7 +47,9 @@ import {
   formatCurrency,
   formatMonthLabel,
   getAvailableMonths,
+  getCurrentMonthKey,
   getGoalEntrySignedAmount,
+  getLocalTodayIso,
   ntdToPhp,
   validateBackupPayload,
 } from './utils/finance';
@@ -1847,10 +1849,54 @@ export default function App() {
     };
   }, [refreshExchangeRate]);
 
-  const availableMonths = useMemo(
-    () => getAvailableMonths(state.transactions, state.activeMonth),
-    [state.transactions, state.activeMonth]
+  const [liveClockMonth, setLiveClockMonth] = useState<string>(() => getCurrentMonthKey());
+  const manualMonthSelectedRef = useRef(false);
+
+  const selectActiveMonth = useCallback(
+    (nextMonth: string) => {
+      manualMonthSelectedRef.current = nextMonth !== getCurrentMonthKey();
+      setState((prev) => (prev.activeMonth === nextMonth ? prev : { ...prev, activeMonth: nextMonth }));
+      if (user) persist(updateUserPreferences(user.uid, { activeMonth: nextMonth }));
+    },
+    [persist, user]
   );
+
+  // Automatically advance calendar month across midnight, tab focus, or visibility change
+  // unless the user intentionally browsed to another month in this session.
+  useEffect(() => {
+    const syncLiveMonth = () => {
+      const nowMonth = getCurrentMonthKey();
+      setLiveClockMonth((prev) => (prev === nowMonth ? prev : nowMonth));
+      if (!manualMonthSelectedRef.current) {
+        setState((prev) => {
+          if (prev.activeMonth === nowMonth) return prev;
+          return { ...prev, activeMonth: nowMonth };
+        });
+      }
+    };
+
+    syncLiveMonth();
+    const intervalId = window.setInterval(syncLiveMonth, 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncLiveMonth();
+    };
+    const onFocus = () => syncLiveMonth();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  const availableMonths = useMemo(() => {
+    const [yStr, mStr] = liveClockMonth.split('-');
+    const clockDate = new Date(Number(yStr), Number(mStr) - 1, 1);
+    return getAvailableMonths(state.transactions, state.activeMonth, clockDate);
+  }, [state.transactions, state.activeMonth, liveClockMonth]);
 
   const pendingTaskCount = useMemo(
     () => state.tasks.filter((t) => !t.completed).length,
@@ -1864,6 +1910,7 @@ export default function App() {
       id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     };
     const nextMonth = newTx.date.slice(0, 7) || state.activeMonth;
+    manualMonthSelectedRef.current = nextMonth !== getCurrentMonthKey();
     setState((prev) => ({
       ...prev,
       activeMonth: nextMonth,
@@ -1901,7 +1948,7 @@ export default function App() {
     note: string,
     opts?: { title?: string; lockedRate?: number; convertedPhpAmount?: number }
   ) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalTodayIso();
     const date = today.startsWith(state.activeMonth) ? today : `${state.activeMonth}-15`;
     const lockedRate = opts?.lockedRate ?? state.fx.rate;
     const convertedPhp = opts?.convertedPhpAmount ?? ntdToPhp(ntdAmount, lockedRate);
@@ -1946,7 +1993,7 @@ export default function App() {
   };
 
   const handlePayAndLogTask = (task: TaskItem) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalTodayIso();
     const date = today.startsWith(state.activeMonth) ? today : `${state.activeMonth}-15`;
     const newTx: Transaction | null =
       typeof task.amount === 'number' && task.amount > 0
@@ -2001,7 +2048,7 @@ export default function App() {
   const handleDepositGoal = (
     goalId: string,
     amount: number,
-    date: string = new Date().toISOString().slice(0, 10),
+    date: string = getLocalTodayIso(),
     note?: string
   ) => {
     const targetGoal = state.goals.find((g) => g.id === goalId);
@@ -2033,7 +2080,7 @@ export default function App() {
   const handleWithdrawGoal = (
     goalId: string,
     amount: number,
-    date: string = new Date().toISOString().slice(0, 10),
+    date: string = getLocalTodayIso(),
     note?: string
   ) => {
     const targetGoal = state.goals.find((g) => g.id === goalId);
@@ -2121,7 +2168,7 @@ export default function App() {
 
   // AI Action Application
   const handleApplyAiAction = (action: ParsedAiAction) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalTodayIso();
     const defaultDate = today.startsWith(state.activeMonth) ? today : `${state.activeMonth}-15`;
 
     if (action.actionType === 'add_task') {
@@ -3003,11 +3050,7 @@ export default function App() {
                 data-tour="period-desktop"
                 aria-label="Active month filter"
                 value={state.activeMonth}
-                onChange={(e) => {
-                  const nextMonth = e.target.value;
-                  setState((prev) => ({ ...prev, activeMonth: nextMonth }));
-                  if (user) persist(updateUserPreferences(user.uid, { activeMonth: nextMonth }));
-                }}
+                onChange={(e) => selectActiveMonth(e.target.value)}
                 className="hidden sm:block px-3 py-2 text-sm font-medium rounded-xl bl-card-inset text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
                 {availableMonths.map((ym) => (
@@ -3046,11 +3089,7 @@ export default function App() {
                 data-tour="period-mobile"
                 aria-label="Active month filter (mobile)"
                 value={state.activeMonth}
-                onChange={(e) => {
-                  const nextMonth = e.target.value;
-                  setState((prev) => ({ ...prev, activeMonth: nextMonth }));
-                  if (user) persist(updateUserPreferences(user.uid, { activeMonth: nextMonth }));
-                }}
+                onChange={(e) => selectActiveMonth(e.target.value)}
                 className="bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer text-right pr-1"
               >
                 {availableMonths.map((ym) => (
@@ -3146,8 +3185,7 @@ export default function App() {
               state={state}
               accountHolderName={profile.displayName || user?.displayName || profile.username || undefined}
               onOpenMonthInLedger={(ym) => {
-                setState((prev) => ({ ...prev, activeMonth: ym }));
-                if (user) persist(updateUserPreferences(user.uid, { activeMonth: ym }));
+                selectActiveMonth(ym);
                 navigateToTab('ledger');
               }}
               onToast={(msg) => showToast(msg)}
@@ -3157,10 +3195,7 @@ export default function App() {
           {activeTab === 'calendar' && (
             <BudgetCalendarView
               state={state}
-              onSelectMonth={(nextMonth) => {
-                setState((prev) => ({ ...prev, activeMonth: nextMonth }));
-                if (user) persist(updateUserPreferences(user.uid, { activeMonth: nextMonth }));
-              }}
+              onSelectMonth={selectActiveMonth}
               onOpenBudgetModal={() => setBudgetModalOpen(true)}
               onAddTransaction={handleAddTransaction}
               onPayAndLogTask={handlePayAndLogTask}

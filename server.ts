@@ -40,7 +40,9 @@ import {
   detectGitBinary,
   extractTryCloudflareUrl,
   isSafeGitDirectory,
+  normalizeGitHubRepoUrl,
   parseGitPullSummary,
+  parseGitSymrefDefaultBranch,
   ServerTelemetryTracker,
   type GitUpdateStatus,
   type ServiceReadinessItem,
@@ -4863,6 +4865,137 @@ Rules:
       }
       return;
     }
+    if (action === 'connect_github') {
+      if (process.env.K_SERVICE || process.env.CLOUD_RUN_JOB || process.env.AISTUDIO_ENV) {
+        res.status(400).json({
+          ok: false,
+          action,
+          error: 'Connect GitHub on your laptop Admin Console (http://localhost:3000/admin), not in the AI Studio cloud preview.',
+        });
+        return;
+      }
+      if (serverBuildInFlight) {
+        res.status(429).json({ error: 'A production build or update is already running.' });
+        return;
+      }
+      const safeRepoUrl = normalizeGitHubRepoUrl(
+        typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : ''
+      );
+      if (!safeRepoUrl) {
+        res.status(400).json({
+          ok: false,
+          action,
+          error: 'Enter a valid GitHub HTTPS link like https://github.com/username/repo',
+        });
+        return;
+      }
+      const gitBin = detectGitBinary();
+      if (!gitBin) {
+        const error = 'Git is not installed on this computer yet. Run: winget install --id Git.Git';
+        serverTelemetry.recordLog('warn', 'git', error);
+        res.status(400).json({ ok: false, action, error });
+        return;
+      }
+      serverBuildInFlight = true;
+      const gitExecOpts = {
+        cwd: process.cwd(),
+        timeout: 60_000,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      };
+      try {
+        // Probe remote reachability and detect default branch BEFORE touching local git state
+        let defaultBranch = 'main';
+        try {
+          const { stdout: symrefOut } = await execFileAsync(
+            gitBin,
+            ['ls-remote', '--symref', safeRepoUrl, 'HEAD'],
+            gitExecOpts
+          );
+          defaultBranch = parseGitSymrefDefaultBranch(symrefOut) || 'main';
+        } catch (err) {
+          const execErr = err as { stderr?: string; message?: string };
+          const detail = (execErr.stderr || execErr.message || '').toLowerCase();
+          const error =
+            detail.includes('authentication') ||
+            detail.includes('could not read username') ||
+            detail.includes('repository not found')
+              ? 'Could not access that GitHub repo. Make sure the link is correct and either set it to Public or sign in to Git once on Windows.'
+              : 'Could not reach GitHub. Check your internet connection and repo link.';
+          serverTelemetry.recordLog('error', 'git', error);
+          res.status(400).json({ ok: false, action, error });
+          return;
+        }
+
+        if (!isSafeGitDirectory(process.cwd())) {
+          await execFileAsync(gitBin, ['init'], gitExecOpts);
+        }
+
+        let hasOrigin = false;
+        try {
+          const { stdout } = await execFileAsync(gitBin, ['remote', 'get-url', 'origin'], gitExecOpts);
+          hasOrigin = Boolean(stdout.trim());
+        } catch {
+          hasOrigin = false;
+        }
+        if (hasOrigin) {
+          await execFileAsync(gitBin, ['remote', 'set-url', 'origin', safeRepoUrl], gitExecOpts);
+        } else {
+          await execFileAsync(gitBin, ['remote', 'add', 'origin', safeRepoUrl], gitExecOpts);
+        }
+
+        await execFileAsync(gitBin, ['fetch', '--depth', '1', 'origin', defaultBranch], gitExecOpts);
+
+        // Safety check: refuse reset if remote repo tracks laptop-db or .env
+        const { stdout: treeOut } = await execFileAsync(
+          gitBin,
+          ['ls-tree', '-r', '--name-only', `origin/${defaultBranch}`],
+          gitExecOpts
+        );
+        const trackedPaths = treeOut.split(/\r?\n/).map((l) => l.trim());
+        if (trackedPaths.some((p) => p === 'laptop-db' || p.startsWith('laptop-db/'))) {
+          const error = 'Safety stop: remote repo tracks laptop-db/. Refusing to overwrite local data.';
+          serverTelemetry.recordLog('error', 'git', error);
+          res.status(400).json({ ok: false, action, error });
+          return;
+        }
+
+        await execFileAsync(gitBin, ['checkout', '-B', defaultBranch], gitExecOpts);
+        await execFileAsync(gitBin, ['reset', '--hard', `origin/${defaultBranch}`], gitExecOpts);
+        try {
+          await execFileAsync(
+            gitBin,
+            ['branch', `--set-upstream-to=origin/${defaultBranch}`, defaultBranch],
+            gitExecOpts
+          );
+        } catch {
+          // Non-fatal if upstream already set
+        }
+
+        const message = `Connected to GitHub (${defaultBranch}). Your laptop-db and D:\\BudgetLedger-Data folders are untouched. Click Pull Latest Update & Rebuild anytime to update.`;
+        serverTelemetry.recordLog('action', 'git', message);
+        res.json({
+          ok: true,
+          action,
+          gitUpdate: await getGitUpdateStatus(),
+          message,
+        });
+      } catch (err) {
+        const execErr = err as { stderr?: string; stdout?: string; message?: string };
+        const rawErr =
+          (execErr.stderr || execErr.stdout || execErr.message || 'Could not connect GitHub repo.')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(-1)[0] || 'Could not connect GitHub repo.';
+        const error = `Connect GitHub failed: ${rawErr.slice(0, 180)}`;
+        serverTelemetry.recordLog('error', 'git', error);
+        res.status(500).json({ ok: false, action, error });
+      } finally {
+        serverBuildInFlight = false;
+      }
+      return;
+    }
     if (action === 'pull_and_rebuild') {
       if (serverBuildInFlight) {
         res.status(429).json({ error: 'A production build or update is already running.' });
@@ -4877,7 +5010,7 @@ Rules:
       }
       if (!isSafeGitDirectory(process.cwd())) {
         const error =
-          'This folder is not connected to a GitHub repository (.git folder missing). Clone your GitHub repo on your laptop to enable one-click updates.';
+          'This folder is not connected to a GitHub repository (.git folder missing). Paste your GitHub link above to connect it once.';
         serverTelemetry.recordLog('warn', 'git', error);
         res.status(400).json({ ok: false, action, error });
         return;
@@ -4907,7 +5040,12 @@ Rules:
           const { stdout, stderr } = await execFileAsync(
             gitBin,
             ['pull', '--ff-only', 'origin'],
-            { cwd: process.cwd(), timeout: 60_000, maxBuffer: 1024 * 1024 }
+            {
+              cwd: process.cwd(),
+              timeout: 60_000,
+              maxBuffer: 1024 * 1024,
+              env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+            }
           );
           pullResult = parseGitPullSummary(stdout, stderr);
           serverTelemetry.recordLog('action', 'git', `Git pull complete: ${pullResult.summary}`);

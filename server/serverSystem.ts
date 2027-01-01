@@ -552,6 +552,28 @@ export function parseGitPullSummary(
   return { updated: true, summary: summaryLine.slice(0, 180) };
 }
 
+export function normalizeGitHubRepoUrl(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  const match =
+    /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/i.exec(
+      trimmed
+    );
+  if (!match) return null;
+  const owner = match[1];
+  const repo = match[2];
+  if (!owner || !repo || repo === '.' || repo === '..' || repo.includes('..')) {
+    return null;
+  }
+  return `https://github.com/${owner}/${repo}.git`;
+}
+
+export function parseGitSymrefDefaultBranch(stdout: string): string | null {
+  const match = /ref:\s+refs\/heads\/([A-Za-z0-9._/-]+)\s+HEAD/i.exec(String(stdout || ''));
+  const branch = match?.[1]?.trim();
+  if (!branch || branch.includes('..') || branch.startsWith('-')) return null;
+  return branch;
+}
+
 export function buildWindowsLauncherScript(options?: {
   dbDriveDir?: string;
   port?: number;
